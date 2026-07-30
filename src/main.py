@@ -173,6 +173,10 @@ def run_job(job_folder: str, dry_run: bool = False, use_test: bool = False):
     sender_email = job["sender_email"]
     sender_name = job["sender_name"]
 
+    if use_test:
+        print("Using test data.")
+        job["subject"] = f"[TEST] {job['subject']}"
+
     print(f"Job folder: {job_folder}")
     print(f"From: {sender_name} <{sender_email}>")
     print(f"Subject: {job['subject']}")
