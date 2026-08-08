@@ -1,0 +1,12 @@
+{
+  "sender_email": "ieeecs@pcampus.edu.np",
+  "sender_name": "IEEE Computer Society Pulchowk Student Branch Chapter",
+  "subject": "Meeting Reminder - {Chapter}",
+  "mode": "cc_grouped",
+  "group_column": "Chapter",
+  "required_columns": ["Name", "Email", "Chapter"],
+  "template_vars": {
+    "organization": "IEEE Computer Society Pulchowk Student Branch Chapter"
+  },
+  "csv_file": "data.csv"
+}

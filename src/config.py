@@ -18,6 +18,7 @@ SCOPES = [
 class Mode(str, Enum):
     BCC = "bcc"
     INDIVIDUAL = "individual"
+    CC_GROUPED = "cc_grouped"
 
 
 class SafeDict(defaultdict):
@@ -93,6 +94,27 @@ def load_job_config(job_folder: str) -> Dict:
             f"Invalid mode '{config['mode']}'. Must be one of: {', '.join(valid_modes)}"
         )
 
+    # cc_grouped groups rows by this column and sends one mail per group
+    if config["mode"] == Mode.CC_GROUPED.value and "group_column" not in config:
+        raise SystemExit("mode 'cc_grouped' requires a 'group_column' in config.json")
+
+    # 'use' (production) / 'test_use' (test) pick file or sheet and must point
+    # at a configured source.
+    for flag, prefix in (("use", ""), ("test_use", "test_")):
+        if flag not in config:
+            continue
+        if config[flag] not in ("file", "sheet"):
+            raise SystemExit(f"'{flag}' must be 'file' or 'sheet', got '{config[flag]}'")
+        if config[flag] == "file" and config.get(f"{prefix}csv_file") is None:
+            raise SystemExit(f"'{flag}' is 'file' but no '{prefix}csv_file' is set")
+        if config[flag] == "sheet" and (
+            f"{prefix}spreadsheet_id" not in config
+            or f"{prefix}sheet_name" not in config
+        ):
+            raise SystemExit(
+                f"'{flag}' is 'sheet' but {prefix}spreadsheet_id/{prefix}sheet_name not set"
+            )
+
     # Set defaults
     config.setdefault("sender_email", DEFAULT_SENDER_EMAIL)
     config.setdefault("sender_name", DEFAULT_SENDER_NAME)
@@ -104,7 +126,7 @@ def load_job_config(job_folder: str) -> Dict:
     # Test fields default to production values if not specified
     if csv_file:
         config.setdefault("test_csv_file", csv_file)
-    elif "spreadsheet_id" in config and "sheet_name" in config:
+    elif "spreadsheet_id" in config and "sheet_name" in config and "test_csv_file" not in config:
         config.setdefault("test_sheet_name", config["sheet_name"])
         config.setdefault("test_spreadsheet_id", config["spreadsheet_id"])
     config["template_file"] = str(template_file.absolute())

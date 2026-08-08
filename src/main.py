@@ -86,9 +86,100 @@ def send_individual(gmail_service, job, df, sender_email, sender_name):
     print(f"Total emails sent: {len(df)}")
 
 
+def render_group_mail(job, html_template, rows):
+    """One cc_grouped mail per group → (subject, body, to, cc).
+
+    Every member shares a single email, so their rendered subject+body must be
+    identical; a group whose members differ (e.g. a per-member template var)
+    is a config error, not a silently-personalized mail.
+    """
+    column_mapping = job.get("column_mapping", {})
+    base = job.get("template_vars", {})
+    rendered = [
+        (
+            render_template(
+                html_template, {**base, **apply_column_mapping(r.to_dict(), column_mapping)}
+            ),
+            render_template(
+                job["subject"], {**base, **apply_column_mapping(r.to_dict(), column_mapping)}
+            ),
+            r,
+        )
+        for r in rows
+    ]
+    body, subject, first = rendered[0]
+    group_val = first[job["group_column"]]
+    for html, subj, row in rendered[1:]:
+        if (html, subj) != (body, subject):
+            raise SystemExit(
+                f"cc_grouped: template differs for {row.get('Name', row['Email'])} "
+                f"({row['Email']}) in group '{group_val}'. Members of a group must "
+                "share the same template values."
+            )
+    emails = [r["Email"] for r in rows]
+    return subject, body, emails[0], emails[1:]
+
+
+def plan_cc_grouped(job, df):
+    """Return one mail per group: renders every group's subject/body and
+    validates the template variables (SystemExit on any mismatch).
+
+    Called both for the preview (dry-run) and before sending, so a group whose
+    members differ aborts before any email goes out.
+    """
+    html_template = load_html_template(job["template_file"])
+    groups = {}
+    key_order = []
+    for _, row in df.iterrows():
+        key = row[job["group_column"]]
+        key = key if pd.notna(key) else ""
+        if key not in groups:
+            key_order.append(key)
+        groups.setdefault(key, []).append(row)
+
+    planned = []
+    for key in key_order:
+        rows = groups[key]
+        subject, body, to, cc_emails = render_group_mail(job, html_template, rows)
+        emails = [to, *cc_emails]
+        planned.append(
+            {
+                "key": key,
+                "subject": subject,
+                "body": body,
+                "to": to,
+                "cc": cc_emails,
+                "emails": emails,
+            }
+        )
+    return planned
+
+
+def preview_cc_groups(planned):
+    print(f"Groups: {len(planned)}")
+    for g in planned:
+        print(f"  '{g['key']}': {len(g['emails'])} recipients — {', '.join(g['emails'])}")
+
+
+def send_cc_grouped(gmail_service, job, df, sender_email, sender_name):
+    planned = plan_cc_grouped(job, df)  # already validated before sending
+    sender_header = f"{sender_name} <{sender_email}>"
+
+    total = 0
+    for g in planned:
+        raw = build_raw_message(
+            sender_header, g["to"], g["subject"], g["body"], cc=g["cc"], attachments=job["attachments"]
+        )
+        send_raw_message(gmail_service, raw)
+        print(f"Sent {len(g['emails'])} recipients in group '{g['key']}' (to {g['to']}, cc {len(g['cc'])})")
+        total += len(g["emails"])
+    print(f"Total emails sent: {len(planned)} ({total} recipients)")
+
+
 MODE_HANDLERS = {
     Mode.BCC: send_bcc,
     Mode.INDIVIDUAL: send_individual,
+    Mode.CC_GROUPED: send_cc_grouped,
 }
 
 
@@ -103,60 +194,47 @@ def run_job(job_folder: str, dry_run: bool = False, use_test: bool = False):
     job = load_job_config(job_folder)
     gmail_service, sheets_service = get_services()
 
-    has_csv = "csv_file" in job
-    has_prod_sheets = "spreadsheet_id" in job and "sheet_name" in job
-    has_test_sheets = "test_spreadsheet_id" in job and "test_sheet_name" in job
-
-    # ── Decide source ───────────────────────────────────────────
-    # --test with test sheets → auto use sheets
-    # --test with test CSV only (no test sheets) → auto use CSV
-    # Normal run with both CSV and prod sheets → ask
-    # Otherwise pick whatever is configured
-
-    if use_test and has_test_sheets:
-        use_sheets = True
-        use_csv = False
-    elif use_test and has_csv:
-        use_sheets = False
-        use_csv = True
-    elif has_csv and has_prod_sheets:
-        print("Warning: both CSV and Google Sheets are configured in config.json.")
-        choice = input("Use (c)sv or (s)heets? [C/s]: ").strip().lower()
-        use_sheets = choice == "s"
-        use_csv = not use_sheets
-    elif has_csv:
-        use_sheets = False
-        use_csv = True
-    elif has_prod_sheets:
-        use_sheets = True
-        use_csv = False
+    # Source selection: production and test sources are independent — each may
+    # be a file or a sheet. `use` (production) / `test_use` (test) pick the kind
+    # explicitly; absent, fall back to a heuristic by what's configured.
+    if use_test:
+        kind = job.get("test_use")
+        sheet_id_key, sheet_name_key = "test_spreadsheet_id", "test_sheet_name"
+        file_key, fallback = "test_csv_file", "csv_file"
     else:
-        # Only test sheets configured without --test
-        print("Test-only sheets config. Use --test to read from the test sheet.")
-        print("Or add spreadsheet_id and sheet_name for production use.")
-        return
+        kind = job.get("use")
+        sheet_id_key, sheet_name_key = "spreadsheet_id", "sheet_name"
+        file_key, fallback = "csv_file", "test_csv_file"
 
-    if use_csv:
-        csv_file = (
-            job["csv_file"]
-            if not use_test
-            else job.get("test_csv_file", job["csv_file"])
+    if kind == "file":
+        csv_file, spreadsheet_id, sheet_name = job[file_key], None, None
+    elif kind == "sheet":
+        csv_file, spreadsheet_id, sheet_name = (
+            None, job[sheet_id_key], job[sheet_name_key]
         )
+    else:
+        if sheet_id_key in job and sheet_name_key in job:
+            csv_file, spreadsheet_id, sheet_name = None, job[sheet_id_key], job[sheet_name_key]
+        elif file_key in job:
+            csv_file, spreadsheet_id = job[file_key], None
+        elif fallback in job:
+            csv_file, spreadsheet_id, sheet_name = job[fallback], None, None
+            if use_test:
+                print("No test source configured; falling back to production data.")
+        else:
+            raise SystemExit(
+                "No data source configured — set 'use'/'test_use' or provide a "
+                "csv_file / spreadsheet_id."
+            )
+
+    if csv_file:
         csv_path = Path(job_folder) / csv_file
         if not csv_path.exists():
             raise SystemExit(f"CSV file not found: {csv_path}")
         df = pd.read_csv(csv_path)
     else:
-        sheet_name = job["sheet_name"] if not use_test else job["test_sheet_name"]
-        spreadsheet_id = (
-            job["spreadsheet_id"] if not use_test else job["test_spreadsheet_id"]
-        )
-
         df = fetch_sheet_dataframe(
-            sheets_service,
-            spreadsheet_id,
-            sheet_name,
-            job.get("range_name"),
+            sheets_service, spreadsheet_id, sheet_name, job.get("range_name")
         )
 
     if df.empty:
@@ -164,6 +242,8 @@ def run_job(job_folder: str, dry_run: bool = False, use_test: bool = False):
         return
 
     ensure_columns(df, job.get("required_columns", ["Email"]))
+    if job["mode"] == Mode.CC_GROUPED.value:
+        ensure_columns(df, [job["group_column"]])
 
     # Validate dynamic attachments up front so --dry-run catches missing files.
     if job["attachment_columns"]:
@@ -183,6 +263,13 @@ def run_job(job_folder: str, dry_run: bool = False, use_test: bool = False):
     print(f"Template: {job['template_file']}")
     print(f"Mode: {job['mode']}")
     preview_recipients(df, job["mode"])
+
+    # cc_grouped: render + validate every group's template now, and show the
+    # group split. A group whose members render differently aborts here —
+    # before any email is sent (and caught by --dry-run too).
+    if job["mode"] == Mode.CC_GROUPED.value:
+        planned = plan_cc_grouped(job, df)
+        preview_cc_groups(planned)
 
     if dry_run:
         print("Dry-run only: no emails will be sent.")

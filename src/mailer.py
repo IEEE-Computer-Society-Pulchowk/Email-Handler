@@ -49,6 +49,7 @@ def build_raw_message(
     subject: str,
     html_body: str,
     bcc: Optional[List[str]] = None,
+    cc: Optional[List[str]] = None,
     attachments: Optional[List[str]] = None,
 ) -> str:
     # mixed wraps body + files; alternative is enough for a body-only mail.
@@ -59,6 +60,8 @@ def build_raw_message(
 
     if bcc:
         msg["Bcc"] = ", ".join(bcc)
+    if cc:
+        msg["Cc"] = ", ".join(cc)
 
     msg.attach(MIMEText(html_body, "html"))
     for path in attachments or []:

@@ -39,10 +39,11 @@ python main.py jobs/examples/individual --dry-run
     ├── examples/
     │   ├── individual/           # individual, CSV
     │   ├── bcc/                   # bcc, CSV
-    │   ├── csv/                   # individual, CSV with test CSV
-    │   ├── sheets/               # individual, Google Sheets
-    │   ├── bcc-sheets/           # bcc, Google Sheets
-    │   ├── mapping-csv/          # individual, CSV with column_mapping
+│   ├── csv/                   # individual, CSV with test CSV
+│   ├── sheets/               # individual, Google Sheets
+│   ├── bcc-sheets/           # bcc, Google Sheets
+│   ├── cc-grouped/           # cc_grouped, CSV (one mail per value of a column)
+│   ├── mapping-csv/          # individual, CSV with column_mapping
     │   ├── personalized/        # individual, multi-column + template_vars
     │   ├── optional-fields/     # individual, optional blank column (SafeDict)
     │   └── attachments/         # individual, static + per-row attachments
@@ -116,7 +117,8 @@ jobs/your-job-name/
 | `sender_email` | required | required | From address |
 | `sender_name` | required | required | From display name |
 | `subject` | required | required | Subject line — supports `{placeholder}` variables |
-| `mode` | required | required | `"individual"` (one per row) or `"bcc"` (single email to all) |
+| `mode` | required | required | `"individual"` (one per row), `"bcc"` (single email to all), or `"cc_grouped"` (one email per distinct value of `group_column`) |
+| `group_column` | required* | required* | Column whose value groups rows; `cc_grouped` mode only — one email per group, members are Cc'd |
 | `required_columns` | required | required | Columns that must exist in the data |
 | `template_vars` | optional | optional | Extra variables available in the template |
 | `column_mapping` | — | optional | Rename sheet columns for template use (`"Name"` → `"name"`) |
@@ -128,6 +130,28 @@ jobs/your-job-name/
 | `sheet_name` | — | required | Sheet tab name |
 | `test_spreadsheet_id` | — | optional | Test sheet ID (used with `--test` flag) |
 | `test_sheet_name` | — | optional | Test sheet tab name (used with `--test` flag) |
+| `use` | optional | optional | Production source kind: `"file"` (uses `csv_file`) or `"sheet"` (uses `spreadsheet_id`/`sheet_name`); auto-detected if omitted |
+| `test_use` | optional | optional | Test source kind: `"file"` (uses `test_csv_file`) or `"sheet"` (uses `test_spreadsheet_id`/`test_sheet_name`); auto-detected if omitted |
+
+```json
+{
+  "sender_email": "you@example.com",
+  "sender_name": "Your Name",
+  "subject": "Interview Schedule - {name}",
+  "mode": "cc_grouped",
+  "group_column": "Paper",
+  "use": "sheet",
+  "test_use": "file",
+  "spreadsheet_id": "YOUR_SPREADSHEET_ID",
+  "sheet_name": "RPSTATIC",
+  "test_csv_file": "test.csv",
+  "required_columns": ["Email", "Paper"]
+}
+```
+
+`use`/`test_use` control which source each run reads. Production (`no --test`) and
+test (`--test`) are independent: either may be a file or a sheet. When omitted,
+the kind is auto-detected from whichever `csv_file`/`spreadsheet_id` fields exist.
 
 ### template.html
 
@@ -181,6 +205,9 @@ python main.py jobs/examples/individual
 # CSV: BCC mode
 python main.py jobs/examples/bcc --dry-run
 
+# CSV: cc_grouped mode (one mail per Chapter, members Cc'd)
+python main.py jobs/examples/cc-grouped --dry-run
+
 # CSV: use test CSV
 python main.py jobs/examples/csv --test --dry-run
 
@@ -224,6 +251,7 @@ python test_mailer.py
 
 - **individual** — one personalized email per row of data.
 - **bcc** — single email sent to all recipients via BCC (only `Email` column needed).
+- **cc_grouped** — rows sharing a value in `group_column` form a group; each group gets one email (first member `To`, rest `Cc`). All members of a group must render the same subject/body — if a template variable differs within a group, the run aborts with an error naming the offending member.
 
 ## Credentials & Auth
 
@@ -290,6 +318,7 @@ python test_mailer.py
 |---|---|---|
 | Individual | CSV | [jobs/examples/individual](jobs/examples/individual) |
 | BCC | CSV | [jobs/examples/bcc](jobs/examples/bcc) |
+| CC-grouped | CSV | [jobs/examples/cc-grouped](jobs/examples/cc-grouped) |
 | Individual | CSV (alt, w/ test CSV) | [jobs/examples/csv](jobs/examples/csv) |
 | Individual | Google Sheets | [jobs/examples/sheets](jobs/examples/sheets) |
 | BCC | Google Sheets | [jobs/examples/bcc-sheets](jobs/examples/bcc-sheets) |

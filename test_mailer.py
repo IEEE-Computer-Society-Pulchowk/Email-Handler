@@ -8,9 +8,10 @@ from email import message_from_bytes
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 from src.config import Mode, load_job_config
-from src.main import row_attachment_paths
+from src.main import render_group_mail, row_attachment_paths
 from src.mailer import apply_column_mapping, build_raw_message, render_template
 
 EXAMPLES = Path(__file__).parent / "jobs" / "examples"
@@ -66,6 +67,23 @@ def test_row_attachment_paths():
     try:
         row_attachment_paths(job, {"Email": "x@x.com", "Certificate": "certs/nope.txt"})
         assert False, "expected SystemExit for missing attachment"
+    except SystemExit:
+        pass
+
+
+def test_cc_grouped_accepts_same_templates():
+    job = {"column_mapping": {}, "template_vars": {}, "subject": "S {Group}", "group_column": "Group"}
+    rows = [pd.Series({"Group": "A", "Email": "a@x"}), pd.Series({"Group": "A", "Email": "b@x"})]
+    subject, body, to, cc = render_group_mail(job, "B {Group}", rows)
+    assert (subject, body, to, cc) == ("S A", "B A", "a@x", ["b@x"])
+
+
+def test_cc_grouped_rejects_differing_variables():
+    job = {"column_mapping": {}, "template_vars": {}, "subject": "S {Group}", "group_column": "Group"}
+    rows = [pd.Series({"Group": "A", "Email": "a@x"}), pd.Series({"Group": "B", "Email": "b@x"})]
+    try:
+        render_group_mail(job, "B {Group}", rows)
+        assert False, "expected SystemExit for differing template values"
     except SystemExit:
         pass
 
