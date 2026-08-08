@@ -53,13 +53,15 @@ def send_bcc(gmail_service, job, df, sender_email, sender_name):
     subject = render_template(job["subject"], job.get("template_vars", {}))
 
     sender_header = f"{sender_name} <{sender_email}>"
+    # static only; per-row makes no sense for BCC
     raw = build_raw_message(
         sender_header,
         sender_email,
         subject,
         html_body,
-        bcc=recipients,
-        attachments=job["attachments"],  # static only; per-row makes no sense for BCC
+        bcc=recipients + job["bcc"],
+        cc=job["cc"],
+        attachments=job["attachments"],
     )
     send_raw_message(gmail_service, raw)
     print(f"Sent one BCC email to {len(recipients)} recipients.")
@@ -78,7 +80,8 @@ def send_individual(gmail_service, job, df, sender_email, sender_name):
 
         attachments = row_attachment_paths(job, row)
         raw = build_raw_message(
-            sender_header, row["Email"], subject, html_body, attachments=attachments
+            sender_header, row["Email"], subject, html_body, cc=job["cc"], bcc=job["bcc"],
+            attachments=attachments,
         )
         send_raw_message(gmail_service, raw)
         print(f"Sent to {row.get('Name', '(no name)')} ({row['Email']})")
@@ -168,7 +171,9 @@ def send_cc_grouped(gmail_service, job, df, sender_email, sender_name):
     total = 0
     for g in planned:
         raw = build_raw_message(
-            sender_header, g["to"], g["subject"], g["body"], cc=g["cc"], attachments=job["attachments"]
+            sender_header, g["to"], g["subject"], g["body"],
+            cc=g["cc"] + job["cc"], bcc=job["bcc"],
+            attachments=job["attachments"],
         )
         send_raw_message(gmail_service, raw)
         print(f"Sent {len(g['emails'])} recipients in group '{g['key']}' (to {g['to']}, cc {len(g['cc'])})")

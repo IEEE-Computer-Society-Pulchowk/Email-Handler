@@ -124,6 +124,8 @@ jobs/your-job-name/
 | `column_mapping` | — | optional | Rename sheet columns for template use (`"Name"` → `"name"`) |
 | `attachments` | optional | optional | List of static files attached to **every** email (paths relative to the job folder) |
 | `attachment_columns` | optional | optional | List of column names whose cell holds a per-row file path (relative to the job folder); `individual` mode only, blank cells are skipped |
+| `cc` | optional | optional | Extra addresses CC'd on **every** email (e.g. a collaborating club) |
+| `bcc` | optional | optional | Extra addresses BCC'd on **every** email (in addition to the data recipients in `bcc` mode) |
 | `csv_file` | required | — | Path to the CSV file (relative to the job folder) |
 | `test_csv_file` | optional | — | Test CSV file used when `--test` is passed (defaults to `csv_file`) |
 | `spreadsheet_id` | — | required | Google Sheet ID from the sheet URL |
@@ -145,7 +147,8 @@ jobs/your-job-name/
   "spreadsheet_id": "YOUR_SPREADSHEET_ID",
   "sheet_name": "RPSTATIC",
   "test_csv_file": "test.csv",
-  "required_columns": ["Email", "Paper"]
+  "required_columns": ["Email", "Paper"],
+  "cc": ["collab-club@example.com"]
 }
 ```
 

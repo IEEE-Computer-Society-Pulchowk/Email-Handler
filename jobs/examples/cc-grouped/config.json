@@ -8,5 +8,7 @@
   "template_vars": {
     "organization": "IEEE Computer Society Pulchowk Student Branch Chapter"
   },
+  "cc": ["collab-club@example.com"],
+  "bcc": ["audit@example.com"],
   "csv_file": "data.csv"
 }
