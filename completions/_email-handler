@@ -1,0 +1,24 @@
+#compdef email-handler
+# zsh completion for the Email-Handler CLI.
+# Usage (after compinit):
+#   alias email-handler='python /path/to/Email-Handler/main.py'
+#   eval "$(python /path/to/Email-Handler/main.py --completions zsh)"
+
+_email_handler() {
+    _arguments \
+        '--init[create a new job folder]:job folder:_files -/' \
+        '--template[starting template folder]:template folder:_files -/' \
+        '--wizard[interactive job setup]' \
+        '--dry-run[preview without sending]' \
+        '--preview[write preview.html and exit]' \
+        '--open[open preview.html in a browser]' \
+        '--check[check auth, data and recipients]' \
+        '--resume[skip already-sent recipients]' \
+        '--test[use the test data source]' \
+        '--completions[print a completion script]:shell:(bash fish zsh)' \
+        '(-h --help)'{-h,--help}'[show help]' \
+        '1:job folder:_files -/' \
+        '*:file:_files'
+}
+
+compdef _email_handler email-handler

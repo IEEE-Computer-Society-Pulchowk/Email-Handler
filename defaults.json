@@ -5,6 +5,7 @@
   "required_columns": ["Email"],
   "signature": "default",
   "limit": 0,
+  "test_to": [],
   "column_mapping": {},
   "attachments": [],
   "attachment_columns": [],

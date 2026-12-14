@@ -6,12 +6,15 @@ from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 
-from .config import SCOPES
+from .config import PROJECT_ROOT, SCOPES
+
+TOKEN_FILE = PROJECT_ROOT / "token.json"
+CREDENTIALS_FILE = PROJECT_ROOT / "credentials.json"
 
 
 def get_services(
-    token_path: str = "token.json",
-    credentials_path: str = "credentials.json",
+    token_path: str = str(TOKEN_FILE),
+    credentials_path: str = str(CREDENTIALS_FILE),
     scopes=SCOPES,
 ):
     creds = None

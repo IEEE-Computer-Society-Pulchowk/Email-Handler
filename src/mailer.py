@@ -121,8 +121,3 @@ def preview_recipients(df: pd.DataFrame, mode: str) -> None:
 
     if mode == "bcc" and "Email" in df.columns:
         print(f"BCC list size: {df['Email'].notna().sum()}")
-
-
-def confirm_action(prompt: str = "Send emails?") -> bool:
-    answer = input(f"{prompt} [y/N]: ").strip().lower()
-    return answer in ("y", "yes")

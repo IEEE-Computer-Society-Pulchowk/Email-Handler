@@ -4,10 +4,13 @@ Run: python test_mailer.py   (also works under pytest)
 """
 
 import base64
+import io
 import json
 import tempfile
+from contextlib import redirect_stdout
 from email import message_from_bytes
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -15,12 +18,17 @@ import pandas as pd
 from src.config import PROJECT_ROOT, Mode, load_defaults, load_job_config
 from src.main import (
     apply_limit,
+    confirm_send,
     init_job,
     load_sent_emails,
     log_sent,
+    print_completions,
     render_group_mail,
     rendered_subjects,
     row_attachment_paths,
+    run_check,
+    run_wizard,
+    send_test,
     validate_recipients,
     write_preview,
 )
@@ -239,9 +247,132 @@ def test_write_preview():
         dest = Path(tmp) / "job"
         init_job(str(dest), str(PROJECT_ROOT / "templates" / "individual"))
         cfg = load_job_config(str(dest))
-        write_preview(cfg, pd.DataFrame([{"Name": "Alice", "Email": "a@x.com"}]))
+        with patch("src.main.webbrowser.open", return_value=True) as opened:
+            write_preview(
+                cfg,
+                pd.DataFrame([{"Name": "Alice", "Email": "a@x.com"}]),
+                open_browser=True,
+            )
+        opened.assert_called_once()
         preview = (dest / "preview.html").read_text()
         assert "Alice" in preview and load_defaults()["template_vars"]["organization"] in preview
+
+
+def test_confirm_send_preview_then_send():
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp) / "job"
+        init_job(str(dest), str(PROJECT_ROOT / "templates" / "individual"))
+        cfg = load_job_config(str(dest))
+        df = pd.DataFrame([{"Name": "Alice", "Email": "a@x.com"}])
+        with patch("builtins.input", side_effect=["p", "y"]), patch(
+            "src.main.webbrowser.open", return_value=True
+        ):
+            assert (
+                confirm_send(cfg, df, cfg["sender_email"], cfg["sender_name"]) is True
+            )
+        assert "Alice" in (dest / "preview.html").read_text()
+        with patch("builtins.input", side_effect=["n"]):
+            assert (
+                confirm_send(cfg, df, cfg["sender_email"], cfg["sender_name"]) is False
+            )
+
+
+def test_confirm_send_test_to():
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp) / "job"
+        init_job(str(dest), str(PROJECT_ROOT / "templates" / "individual"))
+        cfg = load_job_config(str(dest))
+        cfg["test_to"] = ["test@x.com", "second@x.com"]
+        df = pd.DataFrame([{"Name": "Alice", "Email": "alice@example.com"}])
+        sent = []
+        with patch("builtins.input", side_effect=["t", "n"]), patch(
+            "src.main.send_raw_message",
+            side_effect=lambda service, raw: sent.append(raw) or {"id": "m1"},
+        ):
+            assert (
+                confirm_send(
+                    cfg, df, cfg["sender_email"], cfg["sender_name"], object()
+                )
+                is False
+            )
+        assert len(sent) == 1
+        msg = message_from_bytes(base64.urlsafe_b64decode(sent[0]))
+        assert msg["To"] == "test@x.com"
+        assert msg["Bcc"] == "second@x.com"
+        assert not (dest / "sent.jsonl").exists()
+
+
+def test_send_test_bcc_uses_template_vars():
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp) / "job"
+        init_job(str(dest), str(PROJECT_ROOT / "templates" / "bcc"))
+        cfg = load_job_config(str(dest))
+        cfg["test_to"] = ["test@x.com"]
+        df = pd.DataFrame([{"Email": "alice@example.com"}])
+        sent = []
+        with patch(
+            "src.main.send_raw_message",
+            side_effect=lambda service, raw: sent.append(raw) or {"id": "m1"},
+        ):
+            send_test(object(), cfg, df, cfg["sender_email"], cfg["sender_name"])
+        msg = message_from_bytes(base64.urlsafe_b64decode(sent[0]))
+        assert msg["To"] == "test@x.com"
+        assert cfg["template_vars"]["event_name"] in msg["Subject"]
+        assert not (dest / "sent.jsonl").exists()
+
+
+def test_check_csv_job():
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp) / "job"
+        init_job(str(dest), str(PROJECT_ROOT / "templates" / "individual"))
+        (dest / "data.csv").write_text(
+            "Name,Email\nAlice,alice@example.com\n", encoding="utf-8"
+        )
+        with patch("src.main.TOKEN_FILE", Path(tmp) / "token.json"), patch(
+            "src.main.CREDENTIALS_FILE", Path(tmp) / "credentials.json"
+        ), redirect_stdout(io.StringIO()) as out:
+            assert run_check(str(dest)) is True
+        assert "recipients: 1" in out.getvalue()
+
+        (dest / "data.csv").write_text(
+            "Name,Email\nAlice,not-an-email\n", encoding="utf-8"
+        )
+        with patch("src.main.TOKEN_FILE", Path(tmp) / "token.json"), patch(
+            "src.main.CREDENTIALS_FILE", Path(tmp) / "credentials.json"
+        ), redirect_stdout(io.StringIO()) as out:
+            assert run_check(str(dest)) is False
+        assert "Invalid recipient" in out.getvalue()
+
+
+def test_completion_scripts():
+    for shell, needle in (("bash", "complete"), ("fish", "complete -c"), ("zsh", "#compdef")):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            print_completions(shell)
+        assert needle in out.getvalue(), shell
+
+
+def test_wizard_creates_job():
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp) / "job"
+        answers = [
+            str(dest),  # job folder
+            str(PROJECT_ROOT / "templates" / "individual"),  # template
+            "Party {event_name}",  # subject
+            "Party",  # event name
+            "individual",  # mode
+            "0",  # limit
+            "none",  # signature
+            "data.csv",  # CSV file
+            "n",  # run now?
+        ]
+        with patch("builtins.input", side_effect=answers):
+            run_wizard()
+        cfg = load_job_config(str(dest))
+        assert cfg["subject"] == "Party {event_name}"
+        assert cfg["template_vars"]["event_name"] == "Party"
+        assert cfg["mode"] == "individual"
+        assert cfg["signature_template"] == ""
 
 
 if __name__ == "__main__":

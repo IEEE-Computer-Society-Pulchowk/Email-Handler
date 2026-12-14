@@ -138,7 +138,7 @@ def load_job_config(job_folder: str) -> Dict:
     config.setdefault("column_mapping", {})
     config.setdefault("attachments", [])  # static files attached to every email
     config.setdefault("attachment_columns", [])  # per-row file paths from these columns
-    for extra in ("cc", "bcc"):  # extra addresses appended to every mail
+    for extra in ("cc", "bcc", "test_to"):  # cc/bcc on every mail; test_to for [t]est
         if extra in config and not isinstance(config[extra], list):
             raise SystemExit(f"'{extra}' must be a list of email addresses")
         config.setdefault(extra, [])
