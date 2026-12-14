@@ -27,6 +27,7 @@ python main.py --wizard
 |---|---|
 | [Usage](docs/usage.md) | Wizard, running jobs, modes, flags, shell completion, examples |
 | [Configuration](docs/configuration.md) | Config fields, templates, signatures, attachments, data sources |
+| [Private jobs](docs/private-jobs.md) | Access, clone and use the private `mail-jobs` repo |
 | [Authentication](docs/authentication.md) | Google Cloud OAuth setup, tokens, other accounts, troubleshooting |
 | [Development](docs/development.md) | Project layout, tests, environment, completion scripts |
 

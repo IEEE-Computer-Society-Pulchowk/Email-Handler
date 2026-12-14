@@ -208,10 +208,10 @@ Real campaign data lives in the **private** repo:
 https://github.com/IEEE-Computer-Society-Pulchowk/mail-jobs
 ```
 
-Clone it into `jobs/` (the folder is gitignored so nothing leaks):
+Clone it into `jobs/mail-jobs` (the `jobs/` folder is gitignored so nothing
+leaks). `python setup.py` offers to do this, or clone manually:
 
 ```bash
-python setup.py   # does this automatically, or manually:
 git clone git@github.com:IEEE-Computer-Society-Pulchowk/mail-jobs.git jobs/mail-jobs
 ```
 
@@ -220,3 +220,6 @@ Then run:
 ```bash
 python main.py jobs/mail-jobs/my-campaign --dry-run
 ```
+
+See [Private jobs](private-jobs.md) for access requests, SSH key setup, HTTPS
+fallback, adding campaigns, generated files and troubleshooting.

@@ -16,6 +16,7 @@
 ├── templates/                    # starter jobs for `--init` (bcc, individual)
 ├── signatures/                   # reusable signature snippets (default, minimal)
 ├── docs/                         # these guides
+├── AGENTS.md                     # instructions for AI agents
 ├── test_mailer.py                # offline checks (no network/auth)
 ├── requirements.txt
 ├── setup.py                      # one-time setup (cross-platform)
