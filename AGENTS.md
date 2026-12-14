@@ -168,6 +168,12 @@ Conventions:
 - Reuse existing helpers (`SafeDict`, `render_template`, `render_body`,
   `escape_context`, `build_raw_message`, `send_raw_message`,
   `resolve_data_source`) instead of new parallel paths.
+- Terminal UI uses `rich` (`console`, panels, tables, progress) from the shared
+  `src/ui.py` console. Wrap dynamic values in `Text` so `[brackets]` in
+  subjects/paths render literally. Prompts use `console.input()`; path prompts
+  add a prompt_toolkit completion menu on a TTY and fall back to plain
+  `input()` when piped, so tests can keep patching `builtins.input`. Keep
+  `--completions` output on raw `print`.
 - Fail with `SystemExit("clear, actionable sentence")`, matching the surrounding
   code.
 - Keep `confirm_send` as the only send confirmation and preserve `y/p/t/n`.

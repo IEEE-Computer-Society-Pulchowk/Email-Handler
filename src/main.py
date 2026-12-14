@@ -4,6 +4,8 @@ import json
 import os
 import re
 import shutil
+import signal
+import sys
 import webbrowser
 from collections import Counter
 from datetime import datetime
@@ -11,6 +13,18 @@ from pathlib import Path
 
 import pandas as pd
 from googleapiclient.errors import HttpError
+from rich import box
+from rich.panel import Panel
+from rich.progress import (
+    BarColumn,
+    MofNCompleteColumn,
+    Progress,
+    SpinnerColumn,
+    TextColumn,
+)
+from rich.table import Table
+from rich.text import Text
+from rich_argparse import RichHelpFormatter
 
 from .auth import CREDENTIALS_FILE, TOKEN_FILE, get_services
 from .config import PROJECT_ROOT, SIGNATURES_DIR, Mode, load_defaults, load_job_config
@@ -20,11 +34,24 @@ from .mailer import (
     build_raw_message,
     escape_context,
     load_html_template,
-    preview_recipients,
     render_body,
     render_template,
     send_raw_message,
 )
+from .ui import console
+
+STATUS_STYLES = {
+    "OK": ("✓", "green"),
+    "WARN": ("!", "yellow"),
+    "FAIL": ("✗", "red"),
+}
+
+
+def status(level, message):
+    """Coloured check line; Text keeps brackets in paths/errors literal."""
+    icon, style = STATUS_STYLES[level]
+    console.print(Text(f"  {icon} {message}", style=style))
+
 
 TEMPLATES_DIR = PROJECT_ROOT / "templates"
 COMPLETIONS_DIR = PROJECT_ROOT / "completions"
@@ -41,6 +68,73 @@ def parse_spreadsheet_id(value):
     """Accept a plain ID or a Google Sheets link (with or without https://)."""
     match = SPREADSHEET_URL_RE.search(value)
     return match.group(1) if match else value
+
+
+def print_job_summary(job_folder, sender_name, sender_email, job, subjects):
+    """Pre-send summary panel; Text keeps [] in subjects literal, not markup."""
+    summary = Table.grid(padding=(0, 2))
+    summary.add_column(style="bold cyan", no_wrap=True)
+    summary.add_column(overflow="fold")
+    summary.add_row("Folder", Text(str(job_folder)))
+    summary.add_row("From", Text(f"{sender_name} <{sender_email}>"))
+    subject = subjects[0]
+    if len(subjects) > 1:
+        subject += f"  ({len(subjects)} subject variants)"
+    summary.add_row("Subject", Text(subject))
+    summary.add_row("Template", Text(job["template_file"]))
+    summary.add_row("Mode", Text(job["mode"]))
+    console.print(Panel(summary, title="Mail job", border_style="cyan", expand=False))
+
+
+def show_recipients(df, mode):
+    """Recipient preview: email count for bcc, a short table otherwise."""
+    if mode == Mode.BCC.value:
+        emails = df["Email"].dropna().unique().tolist()
+        line = f"Recipients: {len(emails)} (single BCC email)"
+        if emails:
+            shown = ", ".join(emails[:5])
+            if len(emails) > 5:
+                shown += f", … +{len(emails) - 5} more"
+            line += f"\n  {shown}"
+        console.print(Text(line))
+        return
+
+    columns = [col for col in ("Name", "Email") if col in df.columns]
+    table = Table(
+        title=f"Recipients ({len(df)})",
+        box=box.SIMPLE,
+        header_style="bold cyan",
+        title_justify="left",
+    )
+    for col in columns:
+        table.add_column(col)
+    for _, row in df.head(5).iterrows():
+        table.add_row(*(Text(str(row[col])) for col in columns))
+    console.print(table)
+    if len(df) > 5:
+        console.print(Text(f"… and {len(df) - 5} more", style="dim"))
+
+
+def sending_progress():
+    """Progress bar for the send loops."""
+    return Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        MofNCompleteColumn(),
+        console=console,
+    )
+
+
+def install_signal_handlers():
+    """Route SIGTERM/SIGHUP through the Ctrl-C path so cleanup and hints run."""
+    def interrupt(signum, frame):
+        raise KeyboardInterrupt
+
+    for name in ("SIGTERM", "SIGHUP"):
+        signum = getattr(signal, name, None)
+        if signum is not None:
+            signal.signal(signum, interrupt)
 
 
 def ensure_columns(df, required):
@@ -63,7 +157,9 @@ def validate_recipients(df):
     counts = Counter(e.lower() for e in emails)
     dupes = sorted(e for e in emails if counts[e.lower()] > 1)
     if dupes:
-        print(f"Warning: duplicate recipient(s): {', '.join(dupes)}")
+        console.print(
+            Text(f"Warning: duplicate recipient(s): {', '.join(dupes)}", style="yellow")
+        )
     df["Email"] = emails
 
 
@@ -117,8 +213,18 @@ def log_sent(job, recipients, subject, response):
 def confirm_send(job, df, sender_email, sender_name, gmail_service=None):
     """Loop until send/cancel; p previews, t sends only to config test_to."""
     while True:
-        answer = input(
-            "Send these emails? [y]es / [p]review / [t]est / [N]o: "
+        answer = console.input(
+            Text.assemble(
+                ("Send these emails? ", "bold"),
+                ("[y]es", "green"),
+                " / ",
+                ("[p]review", "magenta"),
+                " / ",
+                ("[t]est", "yellow"),
+                " / ",
+                ("[N]o", "red"),
+                ": ",
+            )
         ).strip().lower()
         if answer in ("y", "yes"):
             return True
@@ -127,9 +233,12 @@ def confirm_send(job, df, sender_email, sender_name, gmail_service=None):
             continue
         if answer in ("t", "test"):
             if not job.get("test_to"):
-                print(
-                    "No test_to addresses configured — add them to defaults.json "
-                    "or this job's config.json."
+                console.print(
+                    Text(
+                        "No test_to addresses configured — add them to defaults.json "
+                        "or this job's config.json.",
+                        style="yellow",
+                    )
                 )
                 continue
             if gmail_service is None:
@@ -137,9 +246,9 @@ def confirm_send(job, df, sender_email, sender_name, gmail_service=None):
             try:
                 send_test(gmail_service, job, df, sender_email, sender_name)
             except Exception as e:
-                print(f"Test send failed: {e}")
+                console.print(Text(f"Test send failed: {e}", style="red"))
             continue
-        print("Aborted by user.")
+        console.print(Text("Aborted by user.", style="yellow"))
         return False
 
 
@@ -181,8 +290,12 @@ def send_test(gmail_service, job, df, sender_email, sender_name):
         attachments=attachments,
     )
     send_raw_message(gmail_service, raw)
-    print(
-        f"Test email sent to {', '.join(recipients)}; real recipients were not contacted."
+    console.print(
+        Text(
+            f"Test email sent to {', '.join(recipients)}; "
+            "real recipients were not contacted.",
+            style="green",
+        )
     )
 
 
@@ -192,7 +305,9 @@ def open_in_browser(path):
     except Exception:
         opened = False
     if not opened:
-        print(f"Could not open a browser; open it manually: {path}")
+        console.print(
+            Text(f"Could not open a browser; open it manually: {path}", style="yellow")
+        )
 
 
 def write_preview(job, df, open_browser=False):
@@ -200,7 +315,7 @@ def write_preview(job, df, open_browser=False):
     body = render_first_message(job, df)[1]
     path = Path(job["job_folder"]) / "preview.html"
     path.write_text(body, encoding="utf-8")
-    print(f"Preview written: {path}")
+    console.print(Text(f"Preview written: {path}", style="cyan"))
     if open_browser:
         open_in_browser(path)
 
@@ -227,7 +342,7 @@ def row_attachment_paths(job, row):
 def send_bcc(gmail_service, job, df, sender_email, sender_name):
     recipients = df["Email"].dropna().unique().tolist()
     if not recipients:
-        print("No BCC recipients found.")
+        console.print(Text("No BCC recipients found.", style="yellow"))
         return
 
     html_template = load_html_template(job["template_file"])
@@ -239,7 +354,12 @@ def send_bcc(gmail_service, job, df, sender_email, sender_name):
 
     sender_header = f"{sender_name} <{sender_email}>"
     # static only; per-row makes no sense for BCC
-    print(f"Sending one BCC email to {len(recipients)} recipients...")
+    console.print(
+        Text(
+            f"Sending one BCC email to {len(recipients)} recipients...",
+            style="cyan",
+        )
+    )
     raw = build_raw_message(
         sender_header,
         sender_email,
@@ -251,7 +371,12 @@ def send_bcc(gmail_service, job, df, sender_email, sender_name):
     )
     response = send_raw_message(gmail_service, raw)
     log_sent(job, recipients, subject, response)
-    print(f"Sent one BCC email to {len(recipients)} recipients.")
+    console.print(
+        Text(
+            f"Sent one BCC email to {len(recipients)} recipients.",
+            style="bold green",
+        )
+    )
 
 
 def send_individual(gmail_service, job, df, sender_email, sender_name):
@@ -260,26 +385,29 @@ def send_individual(gmail_service, job, df, sender_email, sender_name):
     sender_header = f"{sender_name} <{sender_email}>"
     total = len(df)
 
-    for i, (_, row) in enumerate(df.iterrows(), 1):
-        mapped_data = apply_column_mapping(row.to_dict(), column_mapping)
-        context = {**job.get("template_vars", {}), **mapped_data}
-        subject = render_template(job["subject"], context)
-        html_body = render_body(
-            html_template, escape_context(context), job["signature_template"]
-        )
+    with sending_progress() as progress:
+        task = progress.add_task(f"Sending to {total} recipient(s)", total=total)
+        for i, (_, row) in enumerate(df.iterrows(), 1):
+            mapped_data = apply_column_mapping(row.to_dict(), column_mapping)
+            context = {**job.get("template_vars", {}), **mapped_data}
+            subject = render_template(job["subject"], context)
+            html_body = render_body(
+                html_template, escape_context(context), job["signature_template"]
+            )
 
-        attachments = row_attachment_paths(job, row)
-        print(
-            f"Sending {i}/{total} — {row.get('Name', '(no name)')} ({row['Email']})"
-        )
-        raw = build_raw_message(
-            sender_header, row["Email"], subject, html_body, cc=job["cc"], bcc=job["bcc"],
-            attachments=attachments,
-        )
-        response = send_raw_message(gmail_service, raw)
-        log_sent(job, [row["Email"]], subject, response)
+            attachments = row_attachment_paths(job, row)
+            progress.update(
+                task, description=f"Sending {i}/{total} — {row['Email']}"
+            )
+            raw = build_raw_message(
+                sender_header, row["Email"], subject, html_body, cc=job["cc"], bcc=job["bcc"],
+                attachments=attachments,
+            )
+            response = send_raw_message(gmail_service, raw)
+            log_sent(job, [row["Email"]], subject, response)
+            progress.advance(task)
 
-    print(f"Total emails sent: {len(df)}")
+    console.print(Text(f"Total emails sent: {len(df)}", style="bold green"))
 
 
 def render_group_mail(job, html_template, rows):
@@ -354,9 +482,21 @@ def plan_cc_grouped(job, df):
 
 
 def preview_cc_groups(planned):
-    print(f"Groups: {len(planned)}")
+    table = Table(
+        title=f"Groups ({len(planned)})",
+        box=box.SIMPLE,
+        header_style="bold cyan",
+        title_justify="left",
+    )
+    table.add_column("Group")
+    table.add_column("Recipients", justify="right")
+    table.add_column("Members")
     for g in planned:
-        print(f"  '{g['key']}': {len(g['emails'])} recipients — {', '.join(g['emails'])}")
+        members = ", ".join(g["emails"][:5])
+        if len(g["emails"]) > 5:
+            members += f", … +{len(g['emails']) - 5}"
+        table.add_row(Text(str(g["key"])), str(len(g["emails"])), Text(members))
+    console.print(table)
 
 
 def send_cc_grouped(gmail_service, job, df, sender_email, sender_name):
@@ -364,20 +504,28 @@ def send_cc_grouped(gmail_service, job, df, sender_email, sender_name):
     sender_header = f"{sender_name} <{sender_email}>"
 
     total = 0
-    for i, g in enumerate(planned, 1):
-        print(
-            f"Sending group {i}/{len(planned)} — '{g['key']}' "
-            f"({len(g['emails'])} recipients)"
+    with sending_progress() as progress:
+        task = progress.add_task(f"Sending {len(planned)} group(s)", total=len(planned))
+        for i, g in enumerate(planned, 1):
+            progress.update(
+                task,
+                description=f"Sending group {i}/{len(planned)} — {g['key']}",
+            )
+            raw = build_raw_message(
+                sender_header, g["to"], g["subject"], g["body"],
+                cc=g["cc"] + job["cc"], bcc=job["bcc"],
+                attachments=job["attachments"],
+            )
+            response = send_raw_message(gmail_service, raw)
+            log_sent(job, g["emails"], g["subject"], response)
+            total += len(g["emails"])
+            progress.advance(task)
+    console.print(
+        Text(
+            f"Total emails sent: {len(planned)} ({total} recipients)",
+            style="bold green",
         )
-        raw = build_raw_message(
-            sender_header, g["to"], g["subject"], g["body"],
-            cc=g["cc"] + job["cc"], bcc=job["bcc"],
-            attachments=job["attachments"],
-        )
-        response = send_raw_message(gmail_service, raw)
-        log_sent(job, g["emails"], g["subject"], response)
-        total += len(g["emails"])
-    print(f"Total emails sent: {len(planned)} ({total} recipients)")
+    )
 
 
 MODE_HANDLERS = {
@@ -422,7 +570,12 @@ def resolve_data_source(job, use_test=False):
         return job[file_key], None, None
     if fallback in job:
         if use_test:
-            print("No test source configured; falling back to production data.")
+            console.print(
+                Text(
+                    "No test source configured; falling back to production data.",
+                    style="yellow",
+                )
+            )
         return job[fallback], None, None
     raise SystemExit(
         "No data source configured — set 'use'/'test_use' or provide a "
@@ -466,7 +619,7 @@ def run_job(
         )
 
     if df.empty:
-        print("No data found in the selected sheet.")
+        console.print(Text("No data found in the selected sheet.", style="yellow"))
         return
 
     ensure_columns(df, job.get("required_columns", ["Email"]))
@@ -484,9 +637,14 @@ def run_job(
         if sent:
             before = len(df)
             df = df[~df["Email"].str.lower().isin(sent)]
-            print(f"Skipping {before - len(df)} already-sent recipient(s).")
+            console.print(
+                Text(
+                    f"Skipping {before - len(df)} already-sent recipient(s).",
+                    style="dim",
+                )
+            )
             if df.empty:
-                print("Nothing new to send.")
+                console.print(Text("Nothing new to send.", style="yellow"))
                 return
 
     df = apply_limit(job, df)
@@ -494,18 +652,12 @@ def run_job(
     sender_name = job["sender_name"]
 
     if use_test:
-        print("Using test data.")
+        console.print(Text("Using test data.", style="yellow"))
         job["subject"] = f"[TEST] {job['subject']}"
 
-    print(f"Job folder: {job_folder}")
-    print(f"From: {sender_name} <{sender_email}>")
     subjects = rendered_subjects(job, df)
-    print(f"Subject: {subjects[0]}")
-    if len(subjects) > 1:
-        print(f"  ({len(subjects)} subject variants across rows)")
-    print(f"Template: {job['template_file']}")
-    print(f"Mode: {job['mode']}")
-    preview_recipients(df, job["mode"])
+    print_job_summary(job_folder, sender_name, sender_email, job, subjects)
+    show_recipients(df, job["mode"])
 
     # cc_grouped: render + validate every group's template now, and show the
     # group split. A group whose members render differently aborts here —
@@ -516,10 +668,10 @@ def run_job(
 
     if preview:
         write_preview(job, df, open_browser=open_preview)
-        print("Preview only: no emails will be sent.")
+        console.print(Text("Preview only: no emails will be sent.", style="cyan"))
         return
     if dry_run:
-        print("Dry-run only: no emails will be sent.")
+        console.print(Text("Dry-run only: no emails will be sent.", style="yellow"))
         return
 
     if not confirm_send(job, df, sender_email, sender_name, gmail_service):
@@ -540,13 +692,30 @@ def run_job(
     try:
         handler(gmail_service, job, df, sender_email, sender_name)
     except KeyboardInterrupt:
-        print("\nInterrupted. Rerun with --resume to continue where it stopped.")
+        console.print(
+            Panel(
+                Text(
+                    "Interrupted. Rerun with --resume to continue where it stopped.",
+                    style="yellow",
+                ),
+                border_style="yellow",
+                expand=False,
+            )
+        )
         raise SystemExit(130)
     except Exception as e:
-        print(f"\nSend stopped: {e}")
-        print(
-            "If any messages went out, they are recorded in sent.jsonl — "
-            "rerun with --resume to continue."
+        console.print(
+            Panel(
+                Text(
+                    f"Send stopped: {e}\n"
+                    "If any messages went out, they are recorded in sent.jsonl — "
+                    "rerun with --resume to continue.",
+                    style="red",
+                ),
+                title="Send stopped",
+                border_style="red",
+                expand=False,
+            )
         )
         raise SystemExit(1)
 
@@ -587,31 +756,34 @@ def init_job(job_folder: str, template: str = "templates/bcc"):
     columns = template_config.get("required_columns") or ["Email"]
     (job_dir / "data.csv").write_text(",".join(columns) + "\n", encoding="utf-8")
 
-    print(f"Created job: {job_dir}")
-    print("  config.json  — edit subject, event_name, data source")
-    print("  template.html — write the message body")
-    print("  data.csv     — fill in recipients")
-    print(f"Then: python main.py {job_folder} --dry-run")
+    body = Text()
+    body.append("Created job: ", style="bold green")
+    body.append(str(job_dir))
+    body.append("\n  config.json   — edit subject, event_name, data source")
+    body.append("\n  template.html — write the message body")
+    body.append("\n  data.csv      — fill in recipients")
+    body.append(f"\n\nThen: python main.py {job_folder} --dry-run", style="cyan")
+    console.print(Panel(body, border_style="green", expand=False))
 
 
 def check_auth(expected_sender=None):
     """Report OAuth files and the signed-in account → (failures, gmail, sheets)."""
     failures = 0
-    print("Auth")
+    console.rule("[bold cyan]Auth", align="left")
     if CREDENTIALS_FILE.exists():
-        print(f"  OK   credentials.json: {CREDENTIALS_FILE}")
+        status("OK", f"credentials.json: {CREDENTIALS_FILE}")
     else:
-        print("  WARN credentials.json: missing — needed to authorize or re-authorize")
+        status("WARN", "credentials.json: missing — needed to authorize or re-authorize")
 
     if not TOKEN_FILE.exists():
-        print("  WARN token.json: missing — the first Sheet read or send will sign in")
+        status("WARN", "token.json: missing — the first Sheet read or send will sign in")
         return failures, None, None
-    print(f"  OK   token.json: {TOKEN_FILE}")
+    status("OK", f"token.json: {TOKEN_FILE}")
 
     try:
         gmail, sheets = get_services(str(TOKEN_FILE), str(CREDENTIALS_FILE))
     except Exception as e:
-        print(f"  FAIL sign-in: {e}")
+        status("FAIL", f"sign-in: {e}")
         return failures + 1, None, None
 
     try:
@@ -621,22 +793,24 @@ def check_auth(expected_sender=None):
         if getattr(e.resp, "status", None) == 403 and (
             "insufficient" in text or "scope" in text
         ):
-            print(
-                "  WARN account: token has no Gmail profile scope — "
-                "sender match not checked (send still works)"
+            status(
+                "WARN",
+                "account: token has no Gmail profile scope — "
+                "sender match not checked (send still works)",
             )
             return failures, gmail, sheets
-        print(f"  FAIL profile: {e}")
+        status("FAIL", f"profile: {e}")
         return failures + 1, None, None
     except Exception as e:
-        print(f"  FAIL profile: {e}")
+        status("FAIL", f"profile: {e}")
         return failures + 1, None, None
 
-    print(f"  OK   signed in as: {email}")
+    status("OK", f"signed in as: {email}")
     if expected_sender and email.lower() != expected_sender.lower():
-        print(
-            f"  WARN token account {email} != sender_email {expected_sender} — "
-            "Gmail may rewrite the From unless it is a Send-as alias"
+        status(
+            "WARN",
+            f"token account {email} != sender_email {expected_sender} — "
+            "Gmail may rewrite the From unless it is a Send-as alias",
         )
     return failures, gmail, sheets
 
@@ -648,71 +822,72 @@ def check_job(job, use_test, sheets):
     try:
         csv_file, spreadsheet_id, sheet_name = resolve_data_source(job, use_test)
     except SystemExit as e:
-        print(f"  FAIL data source: {e}")
+        status("FAIL", f"data source: {e}")
         return failures + 1
 
     df = None
     if csv_file:
         path = Path(job["job_folder"]) / csv_file
         if not path.exists():
-            print(f"  FAIL data source: CSV not found: {path}")
+            status("FAIL", f"data source: CSV not found: {path}")
             return failures + 1
         try:
             df = pd.read_csv(path)
         except Exception as e:
-            print(f"  FAIL data source: {path}: {e}")
+            status("FAIL", f"data source: {path}: {e}")
             return failures + 1
         source = str(path)
     else:
         source = f"sheet {spreadsheet_id} / {sheet_name}"
         if sheets is None:
-            print(f"  WARN data source: {source} (not checked without a token)")
+            status("WARN", f"data source: {source} (not checked without a token)")
         else:
             try:
                 df = fetch_sheet_dataframe(
                     sheets, spreadsheet_id, sheet_name, job.get("range_name")
                 )
             except Exception as e:
-                print(f"  FAIL data source: {source}: {e}")
+                status("FAIL", f"data source: {source}: {e}")
                 return failures + 1
 
     if df is not None:
-        print(f"  OK   data source: {source} ({len(df)} rows)")
+        status("OK", f"data source: {source} ({len(df)} rows)")
         try:
             ensure_columns(df, job.get("required_columns", ["Email"]))
             if job["mode"] == Mode.CC_GROUPED.value:
                 ensure_columns(df, [job["group_column"]])
             validate_recipients(df)
         except SystemExit as e:
-            print(f"  FAIL data: {e}")
+            status("FAIL", f"data: {e}")
             failures += 1
         else:
-            print(f"  OK   recipients: {len(df)}")
+            status("OK", f"recipients: {len(df)}")
             if df.empty:
-                print("  WARN data: no rows — fill it before sending")
+                status("WARN", "data: no rows — fill it before sending")
             if job["attachment_columns"]:
                 try:
                     for _, row in df.iterrows():
                         row_attachment_paths(job, row)
                 except SystemExit as e:
-                    print(f"  FAIL attachments: {e}")
+                    status("FAIL", f"attachments: {e}")
                     failures += 1
                 else:
-                    print(
-                        f"  OK   attachments: {len(job['attachments'])} static, "
-                        f"{len(job['attachment_columns'])} per-row column(s)"
+                    status(
+                        "OK",
+                        f"attachments: {len(job['attachments'])} static, "
+                        f"{len(job['attachment_columns'])} per-row column(s)",
                     )
             else:
-                print(f"  OK   attachments: {len(job['attachments'])} static")
+                status("OK", f"attachments: {len(job['attachments'])} static")
 
-    print(f"  OK   signature: {job.get('signature') or 'disabled'}")
+    status("OK", f"signature: {job.get('signature') or 'disabled'}")
     if job.get("test_to"):
         bad = [e for e in job["test_to"] if not EMAIL_RE.fullmatch(str(e))]
         if bad:
-            print(f"  FAIL test_to: {', '.join(map(str, bad))}")
+            status("FAIL", f"test_to: {', '.join(map(str, bad))}")
             failures += 1
         else:
-            print(f"  OK   test_to: {', '.join(job['test_to'])}")
+            status("OK", f"test_to: {', '.join(job['test_to'])}")
     return failures
 
 
@@ -720,27 +895,32 @@ def run_check(job_folder=None, use_test=False):
     """Print a readiness report; True when no blocking problems were found."""
     job = None
     if job_folder:
-        print(f"Job: {job_folder}")
+        console.print(Text.assemble(("Job: ", "bold cyan"), str(job_folder)))
         try:
             job = load_job_config(job_folder)
         except SystemExit as e:
-            print(f"  FAIL config: {e}")
+            status("FAIL", f"config: {e}")
             return False
-        print("  OK   config.json + template.html")
+        status("OK", "config.json + template.html")
 
     if job:
-        print()
+        console.print()
     expected = job["sender_email"] if job else load_defaults().get("sender_email")
     failures, _gmail, sheets = check_auth(expected)
 
     if job:
-        print("\nJob details")
+        console.print()
+        console.rule("[bold cyan]Job details", align="left")
         failures += check_job(job, use_test, sheets)
 
     if failures:
-        print(f"\n{failures} problem(s) found.")
+        console.print(
+            Text(f"\n{failures} problem(s) found.", style="bold red")
+        )
         return False
-    print("\nReady. Run with --dry-run to preview.")
+    console.print(
+        Text("\nReady. Run with --dry-run to preview.", style="bold green")
+    )
     return True
 
 
@@ -773,27 +953,70 @@ def enable_path_completion():
     readline.parse_and_bind("tab: complete")
 
 
-def ask(label, default=""):
-    shown = f" [{default}]" if default else ""
-    return input(f"{label}{shown}: ").strip() or default
+def interactive_terminal():
+    return sys.stdin.isatty() and sys.stdout.isatty()
 
 
-def ask_required(label, default=""):
+def ask_path(label, default=""):
+    """Path prompt with a fish-style completion menu; plain input when piped.
+
+    prompt_toolkit lists matches under the prompt as you type; Tab opens the
+    menu, arrows pick a match, typing filters, Enter accepts.
+    """
+    if not interactive_terminal():
+        return ask(label, default)
+    try:
+        from prompt_toolkit import PromptSession
+        from prompt_toolkit.completion import PathCompleter
+        from prompt_toolkit.shortcuts import CompleteStyle
+        from prompt_toolkit.styles import Style
+    except ImportError:
+        return ask(label, default)
+
+    message = [("class:label", label)]
+    if default:
+        message.append(("class:default", f" [{default}]"))
+    message.append(("class:label", ": "))
+    session = PromptSession(
+        completer=PathCompleter(expanduser=True),
+        complete_while_typing=True,
+        complete_style=CompleteStyle.MULTI_COLUMN,
+        style=Style.from_dict(
+            {"label": "bold ansicyan", "default": "ansibrightblack"}
+        ),
+    )
+    return session.prompt(message, default=default).strip() or default
+
+
+def ask(label, default="", path=False):
+    if path:
+        return ask_path(label, default)
+    prompt = Text(label, style="bold cyan")
+    if default:
+        prompt.append(f" [{default}]", style="dim cyan")
+    prompt.append(": ")
+    return console.input(prompt).strip() or default
+
+
+def ask_required(label, default="", path=False):
     while True:
-        value = ask(label, default)
+        value = ask(label, default, path=path)
         if value:
             return value
-        print("This one is required.")
+        console.print(Text("This one is required.", style="yellow"))
 
 
 def ask_choice(label, choices, default):
+    prompt = Text(label, style="bold cyan")
+    prompt.append(f" ({'/'.join(choices)})", style="dim")
+    prompt.append(f" [{default}]: ", style="cyan")
     while True:
-        answer = input(f"{label} ({'/'.join(choices)}) [{default}]: ").strip().lower()
+        answer = console.input(prompt).strip().lower()
         if not answer:
             return default
         if answer in choices:
             return answer
-        print(f"Choose one of: {', '.join(choices)}")
+        console.print(Text(f"Choose one of: {', '.join(choices)}", style="yellow"))
 
 
 def ask_int(label, default):
@@ -801,11 +1024,11 @@ def ask_int(label, default):
         try:
             value = int(ask(label, str(default)))
         except ValueError:
-            print("Enter a non-negative whole number.")
+            console.print(Text("Enter a non-negative whole number.", style="yellow"))
             continue
         if value >= 0:
             return value
-        print("Enter a non-negative whole number.")
+        console.print(Text("Enter a non-negative whole number.", style="yellow"))
 
 
 def current_data_source(config):
@@ -835,27 +1058,40 @@ def current_test_source(config):
 def run_wizard(template: str = "templates/bcc"):
     """Create or edit a job's config interactively, then optionally run it."""
     enable_path_completion()
-    print("Mail job wizard — Tab completes paths; press Enter to keep the value shown.")
+    console.print(
+        Panel(
+            Text(
+                "Tab lists matching paths, ↑↓ choose, Enter accepts — or just type.\n"
+                "Press Enter on an empty line to keep the value in [brackets]."
+            ),
+            title="Mail job wizard",
+            border_style="cyan",
+            expand=False,
+        )
+    )
 
-    job_dir = Path(ask_required("Job folder (new or existing)")).expanduser()
+    job_dir = Path(
+        ask_required("Job folder (new or existing)", path=True)
+    ).expanduser()
     if TEMPLATES_DIR.resolve() in job_dir.resolve().parents or (
         job_dir.resolve() == TEMPLATES_DIR.resolve()
     ):
         raise SystemExit("That is a template folder; choose a job folder instead.")
 
     if (job_dir / "config.json").exists():
-        print(f"Editing existing job: {job_dir}")
+        console.print(Text(f"Editing existing job: {job_dir}", style="cyan"))
     else:
         if job_dir.exists() and any(job_dir.iterdir()):
             raise SystemExit(
                 f"{job_dir} is not a job folder and is not empty; refusing to add job files."
             )
-        init_job(str(job_dir), ask("Template folder", template))
+        init_job(str(job_dir), ask("Template folder", template, path=True))
 
     job = load_job_config(str(job_dir))
     config_path = job_dir / "config.json"
     config = json.loads(config_path.read_text(encoding="utf-8"))
 
+    console.print("\n[bold cyan]Mail content[/]")
     config["subject"] = ask_required("Subject", job["subject"])
     event_name = ask("Event name", job["template_vars"].get("event_name", ""))
     if event_name:
@@ -875,6 +1111,7 @@ def run_wizard(template: str = "templates/bcc"):
     if sig != current_sig:
         config["signature"] = "" if sig == "none" else sig
 
+    console.print("\n[bold cyan]Data source[/]")
     source = ask_choice(
         "Data source (file = CSV, sheet = Google Sheets)",
         ["file", "sheet"],
@@ -898,7 +1135,8 @@ def run_wizard(template: str = "templates/bcc"):
         test_choices = ["none", "file", "sheet"]
         test_hint = "sheet = keep test data in a Google Sheet"
 
-    print(f"Test data source: none = use production, file = test CSV, {test_hint}")
+    console.print("\n[bold cyan]Test source[/]")
+    console.print(f"[dim]none = use production, file = test CSV, {test_hint}[/]")
     default_test = current_test_source(config)
     if source == "file" and default_test in ("sheet", "spreadsheet"):
         default_test = "sheet"
@@ -934,15 +1172,17 @@ def run_wizard(template: str = "templates/bcc"):
         config.pop("test_csv_file", None)
 
     config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-    print(f"\nSaved: {config_path}")
+    console.print(Text.assemble(("\nSaved: ", "bold green"), str(config_path)))
 
     if ask_choice("Run now", ["y", "n"], "y") == "y":
         run_job(str(job_dir))
 
 
 def main():
+    install_signal_handlers()
     parser = argparse.ArgumentParser(
         description="Send emails from Google Sheets or CSV data using a job folder configuration.",
+        formatter_class=RichHelpFormatter,
         epilog=(
             "Examples: python main.py jobs/test-job --dry-run | "
             "python main.py --init jobs/2026/event/day-1 --template templates/bcc"
@@ -1006,28 +1246,34 @@ def main():
     if args.open and not args.preview:
         parser.error("--open requires --preview")
 
-    if args.completions:
-        print_completions(args.completions)
-        return
-    if args.wizard:
-        run_wizard(args.template)
-        return
-    if args.init:
-        init_job(args.init, args.template)
-        return
-    if args.check:
-        raise SystemExit(0 if run_check(args.job_folder, args.test) else 1)
-    if not args.job_folder:
-        parser.error("job_folder is required unless --init is used")
+    try:
+        if args.completions:
+            print_completions(args.completions)
+            return
+        if args.wizard:
+            run_wizard(args.template)
+            return
+        if args.init:
+            init_job(args.init, args.template)
+            return
+        if args.check:
+            raise SystemExit(0 if run_check(args.job_folder, args.test) else 1)
+        if not args.job_folder:
+            parser.error("job_folder is required unless --init is used")
 
-    run_job(
-        args.job_folder,
-        dry_run=args.dry_run,
-        use_test=args.test,
-        resume=args.resume,
-        preview=args.preview,
-        open_preview=args.open,
-    )
+        run_job(
+            args.job_folder,
+            dry_run=args.dry_run,
+            use_test=args.test,
+            resume=args.resume,
+            preview=args.preview,
+            open_preview=args.open,
+        )
+    except KeyboardInterrupt:
+        console.print(
+            Text("\nInterrupted. No further emails were sent.", style="yellow")
+        )
+        raise SystemExit(130)
 
 
 if __name__ == "__main__":

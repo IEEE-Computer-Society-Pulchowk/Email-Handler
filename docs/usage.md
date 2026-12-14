@@ -47,13 +47,16 @@ ln -sf "$PWD/completions/_email-handler" ~/.zfunc/_email-handler
 #   fpath=(~/.zfunc $fpath)
 ```
 
-The `--wizard` also gets in-process Tab path completion on systems with
-`readline` (Linux, macOS).
+The `--wizard` completes paths as you type: matching folders and files are
+listed under the prompt, Tab opens the menu, ↑/↓ pick one, Enter accepts, or
+keep typing. Piped runs (tests, scripts) fall back to plain `input()` with
+readline Tab completion where available.
 
 ## Creating a New Job
 
-The interactive wizard creates or edits a job and then offers to run it. It
-completes paths with Tab and keeps the shown default when you press Enter:
+The interactive wizard creates or edits a job and then offers to run it. Path
+prompts list matches while you type and keep the shown default when you press
+Enter:
 
 ```bash
 python main.py --wizard
@@ -216,6 +219,8 @@ a real spreadsheet ID — copy the folder and update `spreadsheet_id`.
   `test_to`, and anything other than `y` cancels.
 - If a send stops midway, rerun with `--resume` — `sent.jsonl` in the job
   folder records who already received the mail. Delete that file to allow
-  re-sending to everyone.
+  re-sending to everyone. Ctrl-C, SIGTERM and SIGHUP all stop the run the same
+  way (exit code 130, no traceback), after any email already sent has been
+  logged.
 - Check sender details and subject in the preview output.
 - Keep recipient data in the private `mail-jobs` repo, not here.

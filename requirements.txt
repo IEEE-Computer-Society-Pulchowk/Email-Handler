@@ -12,6 +12,7 @@ idna==3.18
 numpy==2.5.0
 oauthlib==3.3.1
 pandas==3.0.3
+prompt_toolkit==3.0.53
 proto-plus==1.28.0
 protobuf==7.35.1
 pyasn1==0.6.3
@@ -21,6 +22,8 @@ python-dateutil==2.9.0.post0
 pytz==2026.2
 requests==2.34.2
 requests-oauthlib==2.0.0
+rich==15.0.0
+rich-argparse==1.8.0
 rsa==4.9.1
 six==1.17.0
 tzdata==2026.2

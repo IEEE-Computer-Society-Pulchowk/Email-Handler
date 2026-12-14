@@ -12,6 +12,8 @@ from typing import Dict, List, Optional
 import pandas as pd
 from googleapiclient.errors import HttpError
 
+from .ui import console
+
 from .config import SafeDict
 
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
@@ -105,19 +107,9 @@ def send_raw_message(gmail_service, raw_message: str):
             if status not in RETRYABLE_STATUS or attempt == MAX_RETRIES:
                 raise
             wait = 2**attempt
-            print(f"Gmail error {status}; retrying in {wait}s ({attempt + 1}/{MAX_RETRIES})")
+            console.print(
+                f"Gmail error {status}; retrying in {wait}s ({attempt + 1}/{MAX_RETRIES})",
+                style="yellow",
+                markup=False,
+            )
             time.sleep(wait)
-
-
-def preview_recipients(df: pd.DataFrame, mode: str) -> None:
-    total = len(df)
-    print(f"Total recipients: {total}")
-
-    preview_columns = [col for col in ["Name", "Email"] if col in df.columns]
-    if preview_columns:
-        print(df[preview_columns])
-    else:
-        print(df.head())
-
-    if mode == "bcc" and "Email" in df.columns:
-        print(f"BCC list size: {df['Email'].notna().sum()}")

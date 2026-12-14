@@ -7,6 +7,7 @@ from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 
 from .config import PROJECT_ROOT, SCOPES
+from .ui import console
 
 TOKEN_FILE = PROJECT_ROOT / "token.json"
 CREDENTIALS_FILE = PROJECT_ROOT / "credentials.json"
@@ -27,8 +28,11 @@ def get_services(
                 creds.refresh(Request())
             except RefreshError:
                 # Token is expired or revoked, delete it and re-authenticate
-                print(
-                    f"Token expired or revoked. Deleting {token_path} and re-authenticating..."
+                console.print(
+                    f"Token expired or revoked. Deleting {token_path} "
+                    "and re-authenticating...",
+                    style="yellow",
+                    markup=False,
                 )
                 os.remove(token_path)
                 flow = InstalledAppFlow.from_client_secrets_file(

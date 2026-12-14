@@ -18,18 +18,22 @@ import pandas as pd
 from src.config import PROJECT_ROOT, Mode, load_defaults, load_job_config
 from src.main import (
     apply_limit,
+    ask,
     confirm_send,
     init_job,
     load_sent_emails,
     log_sent,
+    main,
     parse_spreadsheet_id,
     print_completions,
+    print_job_summary,
     render_group_mail,
     rendered_subjects,
     row_attachment_paths,
     run_check,
     run_wizard,
     send_test,
+    show_recipients,
     validate_recipients,
     write_preview,
 )
@@ -379,6 +383,28 @@ def test_wizard_creates_job():
         assert json.loads((dest / "config.json").read_text())["use"] == "file"
 
 
+def test_main_exits_cleanly_on_interrupt():
+    out = io.StringIO()
+    with patch("sys.argv", ["main.py", "jobs/demo"]), patch(
+        "src.main.install_signal_handlers"
+    ), patch("src.main.run_job", side_effect=KeyboardInterrupt), redirect_stdout(out):
+        try:
+            main()
+        except SystemExit as e:
+            assert e.code == 130
+        else:
+            raise AssertionError("expected SystemExit(130)")
+    assert "No further emails were sent" in out.getvalue()
+    assert "Traceback" not in out.getvalue()
+
+
+def test_ask_path_falls_back_without_tty():
+    with patch("builtins.input", return_value="jobs/demo"):
+        assert ask("Job folder", path=True) == "jobs/demo"
+    with patch("builtins.input", return_value=""):
+        assert ask("Job folder", "jobs/demo", path=True) == "jobs/demo"
+
+
 def test_parse_spreadsheet_id():
     sid = "10yyB6wDufVPbLOFaX5HdH-_wofNWULupao83f-mFhuw"
     for value in (
@@ -389,6 +415,35 @@ def test_parse_spreadsheet_id():
         sid,
     ):
         assert parse_spreadsheet_id(value) == sid, value
+
+
+def test_summary_keeps_brackets_in_subject():
+    job = {"template_file": "template.html", "mode": "bcc"}
+    out = io.StringIO()
+    with redirect_stdout(out):
+        print_job_summary("job", "Sender", "s@x.com", job, ["[TEST] Party"])
+    assert "[TEST] Party" in out.getvalue()
+
+
+def test_show_recipients_limits_table():
+    df = pd.DataFrame(
+        {
+            "Name": [f"Person {i}" for i in range(6)],
+            "Email": [f"p{i}@x.com" for i in range(6)],
+        }
+    )
+    out = io.StringIO()
+    with redirect_stdout(out):
+        show_recipients(df, "individual")
+    text = out.getvalue()
+    assert "Recipients (6)" in text
+    assert "… and 1 more" in text
+    assert "p5@x.com" not in text
+
+    out = io.StringIO()
+    with redirect_stdout(out):
+        show_recipients(df, "bcc")
+    assert "single BCC email" in out.getvalue()
 
 
 def test_wizard_sheet_test_sources():
