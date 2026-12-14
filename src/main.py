@@ -34,6 +34,13 @@ COMPLETION_FILES = {
     "zsh": "_email-handler",
 }
 EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+SPREADSHEET_URL_RE = re.compile(r"spreadsheets/d/([A-Za-z0-9_-]+)")
+
+
+def parse_spreadsheet_id(value):
+    """Accept a plain ID or a Google Sheets link (with or without https://)."""
+    match = SPREADSHEET_URL_RE.search(value)
+    return match.group(1) if match else value
 
 
 def ensure_columns(df, required):
@@ -801,6 +808,30 @@ def ask_int(label, default):
         print("Enter a non-negative whole number.")
 
 
+def current_data_source(config):
+    """Match run-time selection: explicit use, else sheet, else file."""
+    if config.get("use") in ("file", "sheet"):
+        return config["use"]
+    if config.get("spreadsheet_id") and config.get("sheet_name"):
+        return "sheet"
+    return "file"
+
+
+def current_test_source(config):
+    """Test source as offered by the wizard: none/file/sheet/spreadsheet."""
+    if config.get("test_use") == "file" or (
+        config.get("test_use") != "sheet" and "test_csv_file" in config
+    ):
+        return "file"
+    if config.get("test_use") == "sheet" or (
+        "test_spreadsheet_id" in config and "test_sheet_name" in config
+    ):
+        if config.get("test_spreadsheet_id") == config.get("spreadsheet_id"):
+            return "sheet"
+        return "spreadsheet"
+    return "none"
+
+
 def run_wizard(template: str = "templates/bcc"):
     """Create or edit a job's config interactively, then optionally run it."""
     enable_path_completion()
@@ -844,10 +875,63 @@ def run_wizard(template: str = "templates/bcc"):
     if sig != current_sig:
         config["signature"] = "" if sig == "none" else sig
 
-    if "spreadsheet_id" in config and "csv_file" not in config:
-        print(f"Data source: Google Sheet {config['spreadsheet_id']}")
+    source = ask_choice(
+        "Data source (file = CSV, sheet = Google Sheets)",
+        ["file", "sheet"],
+        current_data_source(config),
+    )
+    config["use"] = source
+    if source == "sheet":
+        config["spreadsheet_id"] = parse_spreadsheet_id(
+            ask_required("Spreadsheet ID or URL", config.get("spreadsheet_id", ""))
+        )
+        config["sheet_name"] = ask_required(
+            "Sheet tab name", config.get("sheet_name", "Sheet1")
+        )
+        config.pop("csv_file", None)  # avoid a stale file source for --test
+        test_choices = ["none", "file", "sheet", "spreadsheet"]
+        test_hint = "sheet = same spreadsheet/new tab, spreadsheet = different spreadsheet"
     else:
         config["csv_file"] = ask_required("CSV file", config.get("csv_file", "data.csv"))
+        config.pop("spreadsheet_id", None)
+        config.pop("sheet_name", None)
+        test_choices = ["none", "file", "sheet"]
+        test_hint = "sheet = keep test data in a Google Sheet"
+
+    print(f"Test data source: none = use production, file = test CSV, {test_hint}")
+    default_test = current_test_source(config)
+    if source == "file" and default_test in ("sheet", "spreadsheet"):
+        default_test = "sheet"
+    if default_test not in test_choices:
+        default_test = "none"
+    test_source = ask_choice("Test data source", test_choices, default_test)
+
+    if test_source == "none":
+        for key in ("test_use", "test_csv_file", "test_spreadsheet_id", "test_sheet_name"):
+            config.pop(key, None)
+    elif test_source == "file":
+        config["test_use"] = "file"
+        config["test_csv_file"] = ask_required(
+            "Test CSV file",
+            config.get("test_csv_file") or config.get("csv_file", "test_data.csv"),
+        )
+        config.pop("test_spreadsheet_id", None)
+        config.pop("test_sheet_name", None)
+    else:
+        config["test_use"] = "sheet"
+        if test_source == "sheet" and source == "sheet":
+            config["test_spreadsheet_id"] = config["spreadsheet_id"]
+        else:
+            config["test_spreadsheet_id"] = parse_spreadsheet_id(
+                ask_required(
+                    "Test spreadsheet ID or URL",
+                    config.get("test_spreadsheet_id", ""),
+                )
+            )
+        config["test_sheet_name"] = ask_required(
+            "Test sheet tab name", config.get("test_sheet_name", "TestSheet")
+        )
+        config.pop("test_csv_file", None)
 
     config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     print(f"\nSaved: {config_path}")

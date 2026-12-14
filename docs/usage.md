@@ -66,9 +66,28 @@ python main.py --init jobs/2026/backend-101/00-01-day-1-post-event \
   --template templates/bcc
 ```
 
-This creates the folder with `config.json`, `template.html`, and an empty
-`data.csv`, and never overwrites an existing job. Then edit `config.json`
-(subject, `event_name`), write the body in `template.html`, fill `data.csv`, and:
+After the mail fields, the wizard asks for the production data source
+(`file` = CSV, `sheet` = Google Sheets) and then a test source:
+
+| Test choice | Meaning |
+|---|---|
+| `none` | `--test` uses the production data |
+| `file` | separate test CSV |
+| `sheet` | same spreadsheet, new tab (or a Google Sheet when production is a CSV) |
+| `spreadsheet` | a different spreadsheet for tests (sheet production only) |
+
+When production is a sheet, choosing `sheet` fills `test_spreadsheet_id` with the
+production ID, so you only type the test tab. With CSV production, `sheet` asks
+for the test spreadsheet ID. Switching the production source removes the other
+source's stale keys. The wizard then writes `use` / `test_use` so each run reads
+the source you picked. Spreadsheet prompts accept either the plain ID or a full
+Google Sheets link (with or without `https://`); the ID is extracted and the
+`gid` fragment is ignored.
+
+The wizard folder it creates contains `config.json`, `template.html`, and
+`data.csv` (CSV jobs only), and it never overwrites an existing job. Then edit
+`config.json` (subject, `event_name`), write the body in `template.html`, fill
+`data.csv`, and:
 
 ```bash
 python main.py jobs/2026/backend-101/00-01-day-1-post-event --dry-run

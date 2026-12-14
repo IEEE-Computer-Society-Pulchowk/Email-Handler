@@ -22,6 +22,7 @@ from src.main import (
     init_job,
     load_sent_emails,
     log_sent,
+    parse_spreadsheet_id,
     print_completions,
     render_group_mail,
     rendered_subjects,
@@ -363,7 +364,9 @@ def test_wizard_creates_job():
             "individual",  # mode
             "0",  # limit
             "none",  # signature
+            "",  # data source: keep file
             "data.csv",  # CSV file
+            "",  # test data source: none
             "n",  # run now?
         ]
         with patch("builtins.input", side_effect=answers):
@@ -373,6 +376,67 @@ def test_wizard_creates_job():
         assert cfg["template_vars"]["event_name"] == "Party"
         assert cfg["mode"] == "individual"
         assert cfg["signature_template"] == ""
+        assert json.loads((dest / "config.json").read_text())["use"] == "file"
+
+
+def test_parse_spreadsheet_id():
+    sid = "10yyB6wDufVPbLOFaX5HdH-_wofNWULupao83f-mFhuw"
+    for value in (
+        f"https://docs.google.com/spreadsheets/d/{sid}/edit?gid=1392901608#gid=1392901608",
+        f"http://docs.google.com/spreadsheets/d/{sid}/edit",
+        f"docs.google.com/spreadsheets/d/{sid}",
+        f"spreadsheets/d/{sid}/edit#gid=0",
+        sid,
+    ):
+        assert parse_spreadsheet_id(value) == sid, value
+
+
+def test_wizard_sheet_test_sources():
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp) / "job"
+        answers = [
+            str(dest),  # job folder
+            str(PROJECT_ROOT / "templates" / "bcc"),  # template
+            "Sheet job",  # subject
+            "Launch",  # event name
+            "",  # mode: keep bcc
+            "",  # signature: keep default
+            "sheet",  # data source
+            "https://docs.google.com/spreadsheets/d/PROD_ID/edit?gid=1392901608#gid=1392901608",
+            "Prod",  # sheet tab
+            "sheet",  # test data source: same spreadsheet, new tab
+            "TestTab",  # test sheet tab
+            "n",  # run now?
+        ]
+        with patch("builtins.input", side_effect=answers):
+            run_wizard()
+        raw = json.loads((dest / "config.json").read_text())
+        assert raw["use"] == "sheet"
+        assert raw["test_use"] == "sheet"
+        assert raw["test_spreadsheet_id"] == "PROD_ID"
+        assert raw["test_sheet_name"] == "TestTab"
+        cfg = load_job_config(str(dest))
+        assert cfg["spreadsheet_id"] == "PROD_ID"
+        assert cfg["sheet_name"] == "Prod"
+
+        # Re-editing with "none" removes the test source cleanly.
+        answers = [
+            str(dest),  # job folder
+            "",  # subject: keep
+            "",  # event name: keep
+            "",  # mode: keep
+            "",  # signature: keep
+            "",  # data source: keep sheet
+            "",  # spreadsheet ID: keep
+            "",  # sheet tab: keep
+            "none",  # test data source
+            "n",  # run now?
+        ]
+        with patch("builtins.input", side_effect=answers):
+            run_wizard()
+        raw = json.loads((dest / "config.json").read_text())
+        assert raw["use"] == "sheet"
+        assert not any(key.startswith("test_") for key in raw)
 
 
 if __name__ == "__main__":
