@@ -4,15 +4,24 @@ from enum import Enum
 from pathlib import Path
 from typing import Dict
 
-# Default sender identity — edit here to change the org's From address/name.
-DEFAULT_SENDER_EMAIL = "ieeecs@pcampus.edu.np"
-DEFAULT_SENDER_NAME = "IEEE Computer Society Pulchowk Student Branch Chapter"
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULTS_FILE = PROJECT_ROOT / "defaults.json"
+SIGNATURES_DIR = PROJECT_ROOT / "signatures"
 
 # Shared OAuth scopes for Gmail send and Sheets read access.
 SCOPES = [
     "https://www.googleapis.com/auth/gmail.send",
     "https://www.googleapis.com/auth/spreadsheets.readonly",
 ]
+
+
+def load_defaults() -> Dict:
+    """Global job defaults from defaults.json; a job's config.json overrides them."""
+    try:
+        with open(DEFAULTS_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError) as e:
+        raise SystemExit(f"Could not load {DEFAULTS_FILE}: {e}")
 
 
 class Mode(str, Enum):
@@ -35,14 +44,14 @@ def load_job_config(job_folder: str) -> Dict:
         job_folder: Path to the job folder
 
     Returns:
-        Dict containing:
-        - spreadsheet_id: Google Sheet ID
-        - sheet_name: Sheet tab name
+        Dict containing the job config merged over defaults.json:
+        - spreadsheet_id / csv_file: data source
         - subject: Subject line (may contain template variables)
-        - mode: "individual" or "bcc"
+        - mode: "individual", "bcc" or "cc_grouped"
         - required_columns: List of required column names
-        - template_vars: Optional dict of default template variables
+        - template_vars: Template variables (defaults + job overrides)
         - template_file: Absolute path to template.html
+        - signature_template: Rendered signature HTML ("" if disabled)
 
     Raises:
         SystemExit: If config.json or template.html is missing or invalid
@@ -70,13 +79,21 @@ def load_job_config(job_folder: str) -> Dict:
     except json.JSONDecodeError as e:
         raise SystemExit(f"Invalid JSON in {config_file}: {e}")
 
+    # job config overrides defaults.json; template_vars merge key-by-key
+    defaults = load_defaults()
+    config = {**defaults, **config}
+    config["template_vars"] = {
+        **defaults.get("template_vars", {}),
+        **config.get("template_vars", {}),
+    }
+
     csv_file = config.get("csv_file")
     has_sheets = ("spreadsheet_id" in config and "sheet_name" in config) or (
         "test_spreadsheet_id" in config and "test_sheet_name" in config
     )
 
-    # Validate required fields
-    required_fields = ["subject", "mode"]
+    # Validate required fields (after defaults)
+    required_fields = ["sender_email", "sender_name", "subject", "mode"]
     if not csv_file and not has_sheets:
         required_fields.extend(["spreadsheet_id", "sheet_name"])
     missing = [field for field in required_fields if field not in config]
@@ -115,9 +132,7 @@ def load_job_config(job_folder: str) -> Dict:
                 f"'{flag}' is 'sheet' but {prefix}spreadsheet_id/{prefix}sheet_name not set"
             )
 
-    # Set defaults
-    config.setdefault("sender_email", DEFAULT_SENDER_EMAIL)
-    config.setdefault("sender_name", DEFAULT_SENDER_NAME)
+    # Set defaults for optional collections
     config.setdefault("required_columns", ["Email"])
     config.setdefault("template_vars", {})
     config.setdefault("column_mapping", {})
@@ -127,6 +142,9 @@ def load_job_config(job_folder: str) -> Dict:
         if extra in config and not isinstance(config[extra], list):
             raise SystemExit(f"'{extra}' must be a list of email addresses")
         config.setdefault(extra, [])
+    limit = config.setdefault("limit", 0)  # max emails per run; 0 = all
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 0:
+        raise SystemExit("'limit' must be a non-negative integer (0 = all)")
     # Test fields default to production values if not specified
     if csv_file:
         config.setdefault("test_csv_file", csv_file)
@@ -144,5 +162,13 @@ def load_job_config(job_folder: str) -> Dict:
             raise SystemExit(f"Attachment not found: {path}")
         resolved.append(str(path))
     config["attachments"] = resolved
+
+    # Signature name → signatures/<name>/signature.html ("" disables it).
+    config["signature_template"] = ""
+    if config.get("signature"):
+        signature_file = SIGNATURES_DIR / config["signature"] / "signature.html"
+        if not signature_file.exists():
+            raise SystemExit(f"Signature not found: {signature_file}")
+        config["signature_template"] = signature_file.read_text(encoding="utf-8")
 
     return config

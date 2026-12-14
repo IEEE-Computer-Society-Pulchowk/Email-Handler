@@ -1,0 +1,9 @@
+{
+  "subject": "{event_name} | {chapter_short}",
+  "mode": "bcc",
+  "required_columns": ["Email"],
+  "csv_file": "data.csv",
+  "template_vars": {
+    "event_name": "Your Event Name"
+  }
+}

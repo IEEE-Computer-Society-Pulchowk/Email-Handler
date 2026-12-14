@@ -1,5 +1,7 @@
 import base64
+import html
 import mimetypes
+import time
 from email import encoders
 from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
@@ -8,8 +10,12 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 import pandas as pd
+from googleapiclient.errors import HttpError
 
 from .config import SafeDict
+
+RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+MAX_RETRIES = 3
 
 
 def load_html_template(path: str) -> str:
@@ -19,6 +25,22 @@ def load_html_template(path: str) -> str:
 
 def render_template(template_text: str, context: Dict) -> str:
     return template_text.format_map(SafeDict(**context))
+
+
+def render_body(template_text: str, context: Dict, signature_template: str = "") -> str:
+    """Render the body, expanding {signature} with the job's signature HTML."""
+    if signature_template:
+        context = {**context, "signature": render_template(signature_template, context)}
+    return render_template(template_text, context)
+
+
+def escape_context(context: Dict) -> Dict:
+    """Escape template values for HTML; subjects use the raw context instead.
+
+    shortcut: every value is escaped — add a per-column opt-out if a template_var
+    ever needs to carry markup.
+    """
+    return {k: html.escape(v) if isinstance(v, str) else v for k, v in context.items()}
 
 
 def apply_column_mapping(row_data: Dict, column_mapping: Dict) -> Dict:
@@ -70,12 +92,21 @@ def build_raw_message(
 
 
 def send_raw_message(gmail_service, raw_message: str):
-    return (
-        gmail_service.users()
-        .messages()
-        .send(userId="me", body={"raw": raw_message})
-        .execute()
-    )
+    for attempt in range(MAX_RETRIES + 1):
+        try:
+            return (
+                gmail_service.users()
+                .messages()
+                .send(userId="me", body={"raw": raw_message})
+                .execute()
+            )
+        except HttpError as e:
+            status = getattr(e.resp, "status", None)
+            if status not in RETRYABLE_STATUS or attempt == MAX_RETRIES:
+                raise
+            wait = 2**attempt
+            print(f"Gmail error {status}; retrying in {wait}s ({attempt + 1}/{MAX_RETRIES})")
+            time.sleep(wait)
 
 
 def preview_recipients(df: pd.DataFrame, mode: str) -> None:

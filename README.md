@@ -22,12 +22,15 @@ python main.py jobs/examples/individual --dry-run
 ```
 .
 ├── main.py                       # thin entry point → src.main:main()
+├── defaults.json                 # org defaults applied to every job
 ├── src/                          # package
-│   ├── config.py                 # Mode, SafeDict, scopes, sender defaults, config loading
+│   ├── config.py                 # Mode, SafeDict, scopes, defaults loading, config loading
 │   ├── auth.py                   # Google OAuth (get_services)
 │   ├── data.py                   # Google Sheets → DataFrame
 │   ├── mailer.py                 # templating + Gmail message build/send
-│   └── main.py                   # CLI + job orchestration
+│   └── main.py                   # CLI + job orchestration + --init
+├── templates/                    # starter jobs for `--init` (bcc, individual)
+├── signatures/                   # reusable signature snippets (default, minimal)
 ├── test_mailer.py                # offline checks (no network/auth)
 ├── requirements.txt
 ├── setup.py                      # one-time setup (cross-platform)
@@ -50,6 +53,47 @@ python main.py jobs/examples/individual --dry-run
     └── mail-jobs/                # private repo — clone with setup.sh
 ```
 
+## Creating a New Job
+
+```bash
+python main.py --init jobs/2026/backend-101/00-01-day-1-post-event --template templates/bcc
+```
+
+This creates the folder with `config.json`, `template.html`, and an empty
+`data.csv`, and never overwrites an existing job. Then edit `config.json`
+(subject, `event_name`), write the body in `template.html`, fill `data.csv`, and:
+
+```bash
+python main.py jobs/2026/backend-101/00-01-day-1-post-event --dry-run
+```
+
+Available starters: `templates/bcc` (default) and `templates/individual`.
+
+## Defaults and Signatures
+
+`defaults.json` holds everything common to most emails — sender identity,
+`mode`, `required_columns`, org details, header image, signature logo. A job's
+`config.json` only needs to override what differs; `template_vars` merge
+key-by-key (job wins). This makes a minimal job config:
+
+```json
+{
+  "subject": "{event_name} | IEEE CS Pulchowk SBC",
+  "csv_file": "data.csv",
+  "template_vars": { "event_name": "Backend 101" }
+}
+```
+
+Common variables available in `template.html` and `signature.html`:
+`{organization}`, `{organization_short}`, `{chapter_name}`, `{chapter_short}`,
+`{website}`, `{address}`, `{phone}`, `{contact_email}`, `{header_image_url}`,
+`{signature_logo_url}`.
+
+Signatures live in `signatures/<name>/signature.html`. Pick one with
+`"signature": "<name>"` (default: `"default"`; bundled: `default`, `minimal`);
+set `"signature": ""` to disable. Put `{signature}` in the body where it should
+appear. Add another by creating `signatures/<name>/signature.html`.
+
 ## Job Folder Structure
 
 Each job is a folder with a `config.json` and `template.html`. Data comes from either a CSV file or Google Sheets.
@@ -67,17 +111,19 @@ jobs/your-job-name/
 
 ```json
 {
-  "sender_email": "you@example.com",
-  "sender_name": "Your Name",
   "subject": "Interview Schedule - {Name}",
   "mode": "individual",
   "required_columns": ["Name", "Email", "Time"],
   "template_vars": {
-    "organization": "Your Organization"
+    "event_name": "Hiring 2026"
   },
   "csv_file": "data.csv"
 }
 ```
+
+Sender identity, `mode`, `required_columns`, org variables, images and
+signature all come from [defaults.json](defaults.json); list a field here only
+to override it.
 
 ### Sheets-based job
 
@@ -114,13 +160,15 @@ jobs/your-job-name/
 
 | Field | CSV | Sheets | Description |
 |---|---|---|---|
-| `sender_email` | required | required | From address |
-| `sender_name` | required | required | From display name |
+| `sender_email` | optional | optional | From address (default: `defaults.json`) |
+| `sender_name` | optional | optional | From display name (default: `defaults.json`) |
 | `subject` | required | required | Subject line — supports `{placeholder}` variables |
-| `mode` | required | required | `"individual"` (one per row), `"bcc"` (single email to all), or `"cc_grouped"` (one email per distinct value of `group_column`) |
+| `mode` | optional | optional | `"individual"` (one per row), `"bcc"` (single email to all), or `"cc_grouped"` (one email per distinct value of `group_column`); default `"bcc"` |
 | `group_column` | required* | required* | Column whose value groups rows; `cc_grouped` mode only — one email per group, members are Cc'd |
-| `required_columns` | required | required | Columns that must exist in the data |
-| `template_vars` | optional | optional | Extra variables available in the template |
+| `required_columns` | optional | optional | Columns that must exist in the data (default: `["Email"]`) |
+| `template_vars` | optional | optional | Extra variables available in the templates; merged over the defaults |
+| `signature` | optional | optional | Signature folder name under `signatures/`; default `"default"`, `""` disables it |
+| `limit` | optional | optional | Max emails per run (groups, in `cc_grouped`); default `0` = all. Not allowed in `bcc` |
 | `column_mapping` | — | optional | Rename sheet columns for template use (`"Name"` → `"name"`) |
 | `attachments` | optional | optional | List of static files attached to **every** email (paths relative to the job folder) |
 | `attachment_columns` | optional | optional | List of column names whose cell holds a per-row file path (relative to the job folder); `individual` mode only, blank cells are skipped |
@@ -158,15 +206,18 @@ the kind is auto-detected from whichever `csv_file`/`spreadsheet_id` fields exis
 
 ### template.html
 
-Use `{placeholder}` values that match CSV/Sheet column names (after `column_mapping`, if any) or keys in `template_vars`:
+Use `{placeholder}` values that match CSV/Sheet column names (after `column_mapping`, if any), keys in `template_vars`, or defaults from `defaults.json`:
 
 ```html
+<img src="{header_image_url}" alt="{organization}" style="width: 100%" />
 <p>Dear {name},</p>
 <p>Your session is at {time}.</p>
-<p>{organization}</p>
+{signature}
 ```
 
-The IEEE CS Pulchowk header image is included in all example templates.
+`{signature}` expands the chosen `signatures/<name>/signature.html`. The starter
+templates in `templates/` already wire up the header image and signature; the
+old example jobs keep their hardcoded markup so they still run unchanged.
 
 ### Attachments
 
@@ -247,8 +298,16 @@ python test_mailer.py
 
 **Flags:**
 
-- `--dry-run`: Preview without sending.
+- `--dry-run`: Preview without sending (CSV jobs need no auth).
+- `--preview`: Write `preview.html` for the first email and exit — open it in a browser.
+- `--resume`: Skip recipients already recorded in the job's `sent.jsonl` (written
+  after each successful send), so a failed run can continue without double-sending.
 - `--test`: Use test data source instead of production — swaps to `test_csv_file` (CSV) or `test_spreadsheet_id` / `test_sheet_name` (Sheets).
+
+Blank or malformed `Email` values abort the run with row numbers; duplicate
+recipients are warned about. Staged sends use `"limit": N` in `config.json`.
+Template values are HTML-escaped in the body (subjects use raw values).
+Failed Gmail requests (429/5xx) are retried with backoff.
 
 ## Modes
 
@@ -300,6 +359,23 @@ python test_mailer.py
    Run any command (e.g. `python main.py jobs/examples/individual --dry-run`).  
    A browser tab will open asking you to sign in and grant consent.  
    After approval, a `token.json` file is saved in the project root for future runs.
+
+### Using a Different Google Account
+
+The code is not tied to the chapter account — the token decides who sends.
+To use another account:
+
+1. Delete the existing `token.json` (it is per checkout, not per job).
+2. Use that account's OAuth client as `credentials.json`, or reuse the same
+   Cloud project and add the account as a test user.
+3. Set `sender_email` / `sender_name` (in `defaults.json` or the job config)
+   and adjust the org/signature values in `defaults.json`.
+4. Run any command and sign in as that account.
+
+The From address must be the signed-in account or a "Send as" alias it owns;
+otherwise Gmail rejects or rewrites the sender. `token.json` and
+`credentials.json` are read from the current directory, so run from the
+project root.
 
 ### Troubleshooting
 
@@ -364,6 +440,9 @@ python main.py jobs/mail-jobs/my-campaign --dry-run
 
 ## Safety Notes
 
-- Always run with `--dry-run` before sending for real.
+- Always run with `--dry-run` (or `--preview`) before sending for real.
+- If a send stops midway, rerun with `--resume` — `sent.jsonl` in the job
+  folder records who already received the mail. Delete that file to allow
+  re-sending to everyone.
 - Check sender details and subject in the preview output.
 - Keep recipient data in the private `mail-jobs` repo, not here.

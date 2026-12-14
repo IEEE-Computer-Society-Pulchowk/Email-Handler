@@ -1,0 +1,25 @@
+{
+  "sender_email": "ieeecs@pcampus.edu.np",
+  "sender_name": "IEEE Computer Society Pulchowk Student Branch Chapter",
+  "mode": "bcc",
+  "required_columns": ["Email"],
+  "signature": "default",
+  "limit": 0,
+  "column_mapping": {},
+  "attachments": [],
+  "attachment_columns": [],
+  "cc": [],
+  "bcc": [],
+  "template_vars": {
+    "organization": "IEEE Computer Society Pulchowk Student Branch Chapter",
+    "organization_short": "IEEE Computer Society",
+    "chapter_name": "Pulchowk Student Branch Chapter",
+    "chapter_short": "IEEE CS Pulchowk SBC",
+    "website": "https://ieeecs.pcampus.edu.np/",
+    "address": "TU, Institute of Engineering | Pulchowk Campus",
+    "phone": "+977-9768384381 / +977-9865508088",
+    "contact_email": "ieeecs@pcampus.edu.np",
+    "header_image_url": "https://drive.google.com/thumbnail?id=1AivSRejp0kF37IAtIwkRTUYiVQ0-531P&sz=w1200",
+    "signature_logo_url": "https://drive.google.com/thumbnail?id=1N1nwg4luduJ7wQrANryLdUoQvfTpdVdd"
+  }
+}

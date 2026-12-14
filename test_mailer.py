@@ -4,15 +4,33 @@ Run: python test_mailer.py   (also works under pytest)
 """
 
 import base64
+import json
+import tempfile
 from email import message_from_bytes
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from src.config import Mode, load_job_config
-from src.main import render_group_mail, row_attachment_paths
-from src.mailer import apply_column_mapping, build_raw_message, render_template
+from src.config import PROJECT_ROOT, Mode, load_defaults, load_job_config
+from src.main import (
+    apply_limit,
+    init_job,
+    load_sent_emails,
+    log_sent,
+    render_group_mail,
+    rendered_subjects,
+    row_attachment_paths,
+    validate_recipients,
+    write_preview,
+)
+from src.mailer import (
+    apply_column_mapping,
+    build_raw_message,
+    escape_context,
+    render_body,
+    render_template,
+)
 
 EXAMPLES = Path(__file__).parent / "jobs" / "examples"
 
@@ -97,6 +115,133 @@ def test_all_example_configs_valid():
         Mode(cfg["mode"])  # raises if invalid
         assert cfg["sender_email"] and cfg["sender_name"], folder
         assert Path(cfg["template_file"]).exists(), folder
+
+
+def test_defaults_merge_and_signature():
+    with tempfile.TemporaryDirectory() as tmp:
+        job = Path(tmp)
+        (job / "config.json").write_text(
+            json.dumps(
+                {
+                    "subject": "{event_name}",
+                    "csv_file": "data.csv",
+                    "template_vars": {"event_name": "Demo"},
+                }
+            )
+        )
+        (job / "template.html").write_text("Hi {Name}\n{signature}")
+        cfg = load_job_config(str(job))
+        defaults = load_defaults()
+        assert cfg["mode"] == "bcc"  # from defaults.json
+        assert cfg["sender_email"] == defaults["sender_email"]
+        assert cfg["required_columns"] == ["Email"]
+        assert cfg["template_vars"]["event_name"] == "Demo"  # job wins
+        assert cfg["template_vars"]["organization"]  # default kept
+        assert "organization_short" in cfg["signature_template"]
+        body = render_body(
+            "Hi {Name}\n{signature}",
+            {**cfg["template_vars"], "Name": "Alice"},
+            cfg["signature_template"],
+        )
+        assert "Alice" in body and defaults["template_vars"]["phone"] in body, body
+
+
+def test_signature_can_be_switched_or_disabled():
+    with tempfile.TemporaryDirectory() as tmp:
+        job = Path(tmp)
+        (job / "config.json").write_text(
+            json.dumps({"subject": "S", "csv_file": "data.csv", "signature": "minimal"})
+        )
+        (job / "template.html").write_text("{signature}")
+        cfg = load_job_config(str(job))
+        assert "Best regards" in cfg["signature_template"]
+
+        (job / "config.json").write_text(
+            json.dumps({"subject": "S", "csv_file": "data.csv", "signature": ""})
+        )
+        cfg = load_job_config(str(job))
+        assert render_body("{signature}", {}, cfg["signature_template"]) == ""
+
+
+def test_rendered_subjects():
+    df = pd.DataFrame([{"Name": "A"}, {"Name": "B"}])
+    job = {
+        "subject": "{event_name} - {Name}",
+        "mode": "individual",
+        "template_vars": {"event_name": "Demo"},
+        "column_mapping": {},
+    }
+    assert rendered_subjects(job, df) == ["Demo - A", "Demo - B"]
+    # bcc ignores row data, exactly like send_bcc
+    job["mode"] = "bcc"
+    assert rendered_subjects(job, df) == ["Demo - "]
+
+
+def test_init_job():
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp) / "2026" / "backend-101" / "day-1"
+        init_job(str(dest), str(PROJECT_ROOT / "templates" / "bcc"))
+        assert (dest / "config.json").exists()
+        assert (dest / "template.html").exists()
+        assert (dest / "data.csv").read_text().strip() == "Email"
+        cfg = load_job_config(str(dest))
+        assert cfg["mode"] == "bcc"
+        assert cfg["template_vars"]["organization"]
+        # never overwrite an existing job
+        try:
+            init_job(str(dest), "templates/bcc")
+            assert False, "expected SystemExit for existing job"
+        except SystemExit:
+            pass
+
+
+def test_validate_recipients():
+    df = pd.DataFrame({"Email": ["a@x.com", " b@y.com "], "Name": ["A", "B"]})
+    validate_recipients(df)
+    assert df["Email"].tolist() == ["a@x.com", "b@y.com"]
+    try:
+        validate_recipients(pd.DataFrame({"Email": ["ok@x.com", ""]}))
+        assert False, "expected SystemExit for blank recipient"
+    except SystemExit as e:
+        assert "row 3" in str(e), e
+
+
+def test_apply_limit():
+    df = pd.DataFrame({"Email": ["a", "b"], "Group": ["x", "x"]})
+    assert len(apply_limit({"mode": "individual", "limit": 1}, df)) == 1
+    assert len(apply_limit({"mode": "individual", "limit": 0}, df)) == 2
+    grouped = pd.DataFrame({"Email": ["a", "b", "c"], "Group": ["x", "x", "y"]})
+    out = apply_limit({"mode": "cc_grouped", "group_column": "Group", "limit": 1}, grouped)
+    assert out["Group"].tolist() == ["x", "x"]
+    try:
+        apply_limit({"mode": "bcc", "limit": 1}, df)
+        assert False, "expected SystemExit for bcc limit"
+    except SystemExit:
+        pass
+
+
+def test_sent_log_roundtrip():
+    with tempfile.TemporaryDirectory() as tmp:
+        job = {"job_folder": tmp, "mode": "individual"}
+        log_sent(job, ["a@x.com"], "S1", {"id": "m1"})
+        log_sent(job, ["b@x.com"], "S2", {"id": "m2"})
+        assert load_sent_emails(job) == {"a@x.com", "b@x.com"}
+        assert Path(tmp, "sent.jsonl").exists()
+
+
+def test_body_escapes_html_values():
+    body = render_body("Hi {Name}", escape_context({"Name": "<b>A & B</b>"}))
+    assert body == "Hi &lt;b&gt;A &amp; B&lt;/b&gt;", body
+
+
+def test_write_preview():
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp) / "job"
+        init_job(str(dest), str(PROJECT_ROOT / "templates" / "individual"))
+        cfg = load_job_config(str(dest))
+        write_preview(cfg, pd.DataFrame([{"Name": "Alice", "Email": "a@x.com"}]))
+        preview = (dest / "preview.html").read_text()
+        assert "Alice" in preview and load_defaults()["template_vars"]["organization"] in preview
 
 
 if __name__ == "__main__":
