@@ -11,9 +11,10 @@
 │   ├── auth.py                   # Google OAuth (get_services)
 │   ├── data.py                   # Google Sheets → DataFrame
 │   ├── mailer.py                 # templating + Gmail message build/send
+│   ├── ui.py                     # shared Rich console
 │   └── main.py                   # CLI, job orchestration, wizard
 ├── completions/                  # bash, fish and zsh completion scripts
-├── templates/                    # starter jobs for `--init` (bcc, individual)
+├── templates/                    # starter jobs for --init (bcc, individual, cc_grouped, attachments)
 ├── signatures/                   # reusable signature snippets (default, minimal)
 ├── docs/                         # these guides
 ├── AGENTS.md                     # instructions for AI agents
@@ -31,7 +32,7 @@
 
 ## Environment
 
-- Python 3.7+
+- Python 3.12+ (pinned `numpy`/`pandas` need it)
 - Install dependencies:
 
 ```bash

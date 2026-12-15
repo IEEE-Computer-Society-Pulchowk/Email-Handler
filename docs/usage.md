@@ -88,15 +88,27 @@ Google Sheets link (with or without `https://`); the ID is extracted and the
 `gid` fragment is ignored.
 
 The wizard folder it creates contains `config.json`, `template.html`, and
-`data.csv` (CSV jobs only), and it never overwrites an existing job. Then edit
-`config.json` (subject, `event_name`), write the body in `template.html`, fill
-`data.csv`, and:
+`data.csv` (CSV jobs only). It never overwrites an existing job. Templates may
+also ship extra files (for example a starter attachment); those are copied
+too.
+
+Before saving, the wizard asks for attachments:
+
+- **Static attachments** — comma-separated paths, checked to exist in the job
+  folder before it accepts them.
+- **Per-row attachment columns** (`individual` mode only) — comma-separated
+  column names, checked against the CSV header when the source is a CSV and
+  added to `required_columns`.
+
+Then edit `config.json` (subject, `event_name`), write the body in
+`template.html`, fill `data.csv`, and:
 
 ```bash
 python main.py jobs/2026/backend-101/00-01-day-1-post-event --dry-run
 ```
 
-Available starters: `templates/bcc` (default) and `templates/individual`.
+Available starters: `templates/bcc` (default), `templates/individual`,
+`templates/cc_grouped` and `templates/attachments`.
 
 ## Running
 

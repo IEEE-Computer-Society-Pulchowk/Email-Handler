@@ -83,6 +83,14 @@ def print_job_summary(job_folder, sender_name, sender_email, job, subjects):
     summary.add_row("Subject", Text(subject))
     summary.add_row("Template", Text(job["template_file"]))
     summary.add_row("Mode", Text(job["mode"]))
+    attachment_names = [Path(p).name for p in job.get("attachments", [])]
+    if attachment_names or job.get("attachment_columns"):
+        parts = []
+        if attachment_names:
+            parts.append(", ".join(attachment_names))
+        if job.get("attachment_columns"):
+            parts.append(f"per-row: {', '.join(job['attachment_columns'])}")
+        summary.add_row("Attachments", Text(" · ".join(parts)))
     console.print(Panel(summary, title="Mail job", border_style="cyan", expand=False))
 
 
@@ -750,11 +758,26 @@ def init_job(job_folder: str, template: str = "templates/bcc"):
             raise SystemExit(f"Refusing to overwrite: {job_dir / name}")
 
     template_config = json.loads((template_dir / "config.json").read_text(encoding="utf-8"))
+    extras = [
+        path
+        for path in template_dir.rglob("*")
+        if path.is_file()
+        and path.name not in ("config.json", "template.html", "data.csv")
+    ]
+    for path in extras:
+        dest_file = job_dir / path.relative_to(template_dir)
+        if dest_file.exists():
+            raise SystemExit(f"Refusing to overwrite: {dest_file}")
+
     job_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy(template_dir / "config.json", job_dir / "config.json")
     shutil.copy(template_dir / "template.html", job_dir / "template.html")
     columns = template_config.get("required_columns") or ["Email"]
     (job_dir / "data.csv").write_text(",".join(columns) + "\n", encoding="utf-8")
+    for path in extras:
+        dest_file = job_dir / path.relative_to(template_dir)
+        dest_file.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(path, dest_file)
 
     body = Text()
     body.append("Created job: ", style="bold green")
@@ -762,6 +785,8 @@ def init_job(job_folder: str, template: str = "templates/bcc"):
     body.append("\n  config.json   — edit subject, event_name, data source")
     body.append("\n  template.html — write the message body")
     body.append("\n  data.csv      — fill in recipients")
+    for path in extras:
+        body.append(f"\n  {path.relative_to(template_dir)} — copied from template")
     body.append(f"\n\nThen: python main.py {job_folder} --dry-run", style="cyan")
     console.print(Panel(body, border_style="green", expand=False))
 
@@ -772,8 +797,18 @@ def check_auth(expected_sender=None):
     console.rule("[bold cyan]Auth", align="left")
     if CREDENTIALS_FILE.exists():
         status("OK", f"credentials.json: {CREDENTIALS_FILE}")
+    elif TOKEN_FILE.exists():
+        status(
+            "WARN",
+            "credentials.json: missing — existing token still works, "
+            "but re-authorizing is not possible",
+        )
     else:
-        status("WARN", "credentials.json: missing — needed to authorize or re-authorize")
+        status(
+            "FAIL",
+            "credentials.json: missing — sending and Sheet reads cannot authorize",
+        )
+        failures += 1
 
     if not TOKEN_FILE.exists():
         status("WARN", "token.json: missing — the first Sheet read or send will sign in")
@@ -864,6 +899,8 @@ def check_job(job, use_test, sheets):
             status("OK", f"recipients: {len(df)}")
             if df.empty:
                 status("WARN", "data: no rows — fill it before sending")
+            names = ", ".join(Path(p).name for p in job["attachments"])
+            detail = f" — {names}" if names else ""
             if job["attachment_columns"]:
                 try:
                     for _, row in df.iterrows():
@@ -875,10 +912,14 @@ def check_job(job, use_test, sheets):
                     status(
                         "OK",
                         f"attachments: {len(job['attachments'])} static, "
-                        f"{len(job['attachment_columns'])} per-row column(s)",
+                        f"{len(job['attachment_columns'])} per-row column(s)"
+                        f"{detail}",
                     )
             else:
-                status("OK", f"attachments: {len(job['attachments'])} static")
+                status(
+                    "OK",
+                    f"attachments: {len(job['attachments'])} static{detail}",
+                )
 
     status("OK", f"signature: {job.get('signature') or 'disabled'}")
     if job.get("test_to"):
@@ -1031,6 +1072,65 @@ def ask_int(label, default):
         console.print(Text("Enter a non-negative whole number.", style="yellow"))
 
 
+def split_list(value):
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
+def resolve_job_path(job_dir, value):
+    path = Path(value).expanduser()
+    return path if path.is_absolute() else job_dir / path
+
+
+def csv_header_columns(job_dir, config):
+    """CSV column names, or None when the source is a sheet or the file is absent."""
+    csv_file = config.get("csv_file")
+    if not csv_file:
+        return None
+    path = job_dir / csv_file
+    if not path.exists():
+        return None
+    try:
+        return list(pd.read_csv(path, nrows=0).columns)
+    except Exception:
+        return None
+
+
+def ask_attachments(job_dir, current):
+    """Comma-separated static files; re-ask until every path exists."""
+    while True:
+        raw = ask(
+            "Static attachments (comma-separated paths, blank = none)",
+            ", ".join(current),
+        )
+        paths = split_list(raw)
+        missing = [p for p in paths if not resolve_job_path(job_dir, p).exists()]
+        if not missing:
+            return paths
+        console.print(Text(f"Not found: {', '.join(missing)}", style="yellow"))
+
+
+def ask_attachment_columns(job_dir, config, current):
+    """Per-row attachment columns, checked against the CSV header when known."""
+    header = csv_header_columns(job_dir, config)
+    while True:
+        raw = ask(
+            "Per-row attachment columns (comma-separated, blank = none)",
+            ", ".join(current),
+        )
+        columns = split_list(raw)
+        if header is None:
+            return columns
+        missing = [col for col in columns if col not in header]
+        if not missing:
+            return columns
+        console.print(
+            Text(
+                f"Not in CSV header ({', '.join(header)}): {', '.join(missing)}",
+                style="yellow",
+            )
+        )
+
+
 def current_data_source(config):
     """Match run-time selection: explicit use, else sheet, else file."""
     if config.get("use") in ("file", "sheet"):
@@ -1170,6 +1270,19 @@ def run_wizard(template: str = "templates/bcc"):
             "Test sheet tab name", config.get("test_sheet_name", "TestSheet")
         )
         config.pop("test_csv_file", None)
+
+    console.print("\n[bold cyan]Attachments[/]")
+    config["attachments"] = ask_attachments(job_dir, config.get("attachments", []))
+    if mode == Mode.INDIVIDUAL.value:
+        columns = ask_attachment_columns(
+            job_dir, config, config.get("attachment_columns", [])
+        )
+        if columns:
+            config["attachment_columns"] = columns
+            required = config.setdefault("required_columns", ["Email"])
+            required.extend(col for col in columns if col not in required)
+        else:
+            config.pop("attachment_columns", None)
 
     config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     console.print(Text.assemble(("\nSaved: ", "bold green"), str(config_path)))

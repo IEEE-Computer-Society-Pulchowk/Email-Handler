@@ -68,8 +68,8 @@ def main():
         pass
 
     py_version = sys.version_info
-    if py_version.major < 3 or (py_version.major == 3 and py_version.minor < 7):
-        error(f"Python 3.7+ required (found {py_version.major}.{py_version.minor})")
+    if py_version < (3, 12):
+        error(f"Python 3.12+ required (found {py_version.major}.{py_version.minor})")
         sys.exit(1)
     info(f"Python {py_version.major}.{py_version.minor}.{py_version.micro} found")
 
@@ -114,7 +114,7 @@ def main():
         info("Virtual environment already exists")
     else:
         info("Creating virtual environment...")
-        run([python, "-m", "venv", str(venv_dir)])
+        run([sys.executable, "-m", "venv", str(venv_dir)])
 
     # Determine the venv Python path (cross-platform)
     if sys.platform == "win32":

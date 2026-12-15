@@ -1,0 +1,11 @@
+{
+  "subject": "{event_name} - {Name}",
+  "mode": "individual",
+  "required_columns": ["Name", "Email", "Certificate"],
+  "csv_file": "data.csv",
+  "template_vars": {
+    "event_name": "Your Event Name"
+  },
+  "attachments": ["flyer.txt"],
+  "attachment_columns": ["Certificate"]
+}

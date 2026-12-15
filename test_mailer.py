@@ -208,6 +208,26 @@ def test_init_job():
             pass
 
 
+def test_init_job_copies_template_extras():
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp) / "job"
+        init_job(str(dest), str(PROJECT_ROOT / "templates" / "attachments"))
+        assert (dest / "flyer.txt").exists()
+        assert (dest / "data.csv").read_text().strip() == "Name,Email,Certificate"
+        cfg = load_job_config(str(dest))
+        assert [Path(p).name for p in cfg["attachments"]] == ["flyer.txt"]
+        assert cfg["attachment_columns"] == ["Certificate"]
+
+
+def test_all_template_configs_load():
+    folders = sorted(p for p in (PROJECT_ROOT / "templates").iterdir() if p.is_dir())
+    assert len(folders) >= 4
+    for folder in folders:
+        cfg = load_job_config(str(folder))
+        assert Path(cfg["template_file"]).exists(), folder
+        Mode(cfg["mode"])  # raises if invalid
+
+
 def test_validate_recipients():
     df = pd.DataFrame({"Email": ["a@x.com", " b@y.com "], "Name": ["A", "B"]})
     validate_recipients(df)
@@ -336,6 +356,14 @@ def test_check_csv_job():
         with patch("src.main.TOKEN_FILE", Path(tmp) / "token.json"), patch(
             "src.main.CREDENTIALS_FILE", Path(tmp) / "credentials.json"
         ), redirect_stdout(io.StringIO()) as out:
+            assert run_check(str(dest)) is False
+        assert "cannot authorize" in out.getvalue()
+
+        creds = Path(tmp) / "credentials.json"
+        creds.write_text("{}", encoding="utf-8")
+        with patch("src.main.TOKEN_FILE", Path(tmp) / "token.json"), patch(
+            "src.main.CREDENTIALS_FILE", creds
+        ), redirect_stdout(io.StringIO()) as out:
             assert run_check(str(dest)) is True
         assert "recipients: 1" in out.getvalue()
 
@@ -343,7 +371,7 @@ def test_check_csv_job():
             "Name,Email\nAlice,not-an-email\n", encoding="utf-8"
         )
         with patch("src.main.TOKEN_FILE", Path(tmp) / "token.json"), patch(
-            "src.main.CREDENTIALS_FILE", Path(tmp) / "credentials.json"
+            "src.main.CREDENTIALS_FILE", creds
         ), redirect_stdout(io.StringIO()) as out:
             assert run_check(str(dest)) is False
         assert "Invalid recipient" in out.getvalue()
@@ -371,6 +399,8 @@ def test_wizard_creates_job():
             "",  # data source: keep file
             "data.csv",  # CSV file
             "",  # test data source: none
+            "",  # static attachments: none
+            "",  # per-row attachment columns: none
             "n",  # run now?
         ]
         with patch("builtins.input", side_effect=answers):
@@ -381,6 +411,43 @@ def test_wizard_creates_job():
         assert cfg["mode"] == "individual"
         assert cfg["signature_template"] == ""
         assert json.loads((dest / "config.json").read_text())["use"] == "file"
+
+
+def test_wizard_attachments_validate_and_store():
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp) / "job"
+        init_job(str(dest), str(PROJECT_ROOT / "templates" / "individual"))
+        (dest / "data.csv").write_text(
+            "Name,Email,Certificate\nAlice,alice@example.com,cert.txt\n",
+            encoding="utf-8",
+        )
+        (dest / "flyer.txt").write_text("flyer", encoding="utf-8")
+        (dest / "cert.txt").write_text("cert", encoding="utf-8")
+        answers = [
+            str(dest),  # job folder
+            "Party",  # subject
+            "",  # event name: keep
+            "",  # mode: keep individual
+            "",  # limit: keep
+            "",  # signature: keep
+            "",  # data source: keep file
+            "",  # CSV file: keep
+            "",  # test data source: none
+            "missing.txt",  # static attachment: rejected
+            "flyer.txt",  # static attachment
+            "Certificate",  # per-row attachment column
+            "n",  # run now?
+        ]
+        out = io.StringIO()
+        with patch("builtins.input", side_effect=answers), redirect_stdout(out):
+            run_wizard()
+        assert "Not found: missing.txt" in out.getvalue()
+        raw = json.loads((dest / "config.json").read_text())
+        assert raw["attachments"] == ["flyer.txt"]
+        assert raw["attachment_columns"] == ["Certificate"]
+        assert "Certificate" in raw["required_columns"]
+        cfg = load_job_config(str(dest))
+        assert [Path(p).name for p in cfg["attachments"]] == ["flyer.txt"]
 
 
 def test_main_exits_cleanly_on_interrupt():
@@ -461,6 +528,7 @@ def test_wizard_sheet_test_sources():
             "Prod",  # sheet tab
             "sheet",  # test data source: same spreadsheet, new tab
             "TestTab",  # test sheet tab
+            "",  # static attachments: none
             "n",  # run now?
         ]
         with patch("builtins.input", side_effect=answers):
@@ -485,6 +553,7 @@ def test_wizard_sheet_test_sources():
             "",  # spreadsheet ID: keep
             "",  # sheet tab: keep
             "none",  # test data source
+            "",  # static attachments: none
             "n",  # run now?
         ]
         with patch("builtins.input", side_effect=answers):

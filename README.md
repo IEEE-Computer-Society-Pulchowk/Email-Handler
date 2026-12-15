@@ -8,8 +8,8 @@ you authorize.
 ## Quick Start
 
 ```bash
-# One-time setup (works on Windows, macOS, Linux)
-python setup.py
+# One-time setup (Python 3.12+, works on Windows, macOS, Linux)
+python setup.py        # use python3 if you have no `python` command
 
 # Activate the venv
 source .venv/bin/activate      # Windows: .venv\Scripts\activate
@@ -30,6 +30,10 @@ python main.py --wizard
 | [Private jobs](docs/private-jobs.md) | Access, clone and use the private `mail-jobs` repo |
 | [Authentication](docs/authentication.md) | Google Cloud OAuth setup, tokens, other accounts, troubleshooting |
 | [Development](docs/development.md) | Project layout, tests, environment, completion scripts |
+
+## License
+
+MIT — see [LICENSE](LICENSE).
 
 ## Safety
 

@@ -1,0 +1,10 @@
+{
+  "subject": "{event_name} - {Chapter}",
+  "mode": "cc_grouped",
+  "group_column": "Chapter",
+  "required_columns": ["Name", "Email", "Chapter"],
+  "csv_file": "data.csv",
+  "template_vars": {
+    "event_name": "Your Event Name"
+  }
+}

@@ -168,10 +168,14 @@ Two optional, combinable fields (use either, both, or several of each):
 }
 ```
 
-- `attachments` — static files sent with every email (works in both modes).
+- `attachments` — static files sent with every email (every mode).
 - `attachment_columns` — for `individual` mode, each listed column holds a file
   path for that row; blank cells are skipped. Paths are relative to the job
   folder. Missing files are reported up front (caught by `--dry-run`).
+
+The interactive wizard asks for both, re-asking until static paths exist and
+checking per-row columns against the CSV header. `templates/attachments` is a
+starter with one static file and one per-row column.
 
 See [jobs/examples/attachments](../jobs/examples/attachments) for both at once.
 
