@@ -5,7 +5,7 @@
   "required_columns": ["Email"],
   "signature": "default",
   "limit": 0,
-  "test_to": [],
+  "test_to": ["081bct079.shubha@pcampus.edu.np"],
   "column_mapping": {},
   "attachments": [],
   "attachment_columns": [],

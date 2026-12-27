@@ -11,5 +11,7 @@ __pycache__/
 token.json
 credentials.json
 
+mail-jobs/
+
 logs/
 *.log
